@@ -8,7 +8,6 @@
 
 #include <Python.h>
 #include "PerlPyErr.h"
-#include "../pycompat.h"
 #include "../lang_lock.h"
 #include "../lang_map.h"
 #include "../thrd_ctx.h"
@@ -18,34 +17,14 @@
 typedef PyObject NewPyObject;
 typedef PyObject NewPyObjectX;
 
-static SV*
-newPerlPyErr()
-{
-    SV* sv;
-    PerlPyErr *err;
-
-    ASSERT_LOCK_PERL;
-    sv = newSV(0);
-    Newz(8008, err, 1, PerlPyErr);
-    sv_setref_pv(sv, "Python::Err", (void*)err);
-    return sv;
-}
-
 static PerlPyErr *
-PerlPyErr_err(SV* sv)
+PerlPyErr_err(SV *value)
 {
-    ASSERT_LOCK_PERL;
-    if (SvROK(sv) && sv_derived_from(sv, "Python::Err")) {
-        IV tmp = SvIV((SV*)SvRV(sv));
-        return INT2PTR(PerlPyErr *,tmp);
-    }
-    else
+    PerlPyErr *error = PerlPyErr_from_sv(value);
+    if (!error)
         croak("Not a Python::Err");
-
-    /* NOT REACHED */
-    return NULL;
+    return error;
 }
-
 
 static void
 croak_on_py_exception()
@@ -59,8 +38,7 @@ croak_on_py_exception()
     ASSERT_LOCK_PYTHON;
 
     ENTER_PERL;
-    py_err_sv = newPerlPyErr();
-    py_err = PerlPyErr_err(py_err_sv);
+    py_err_sv = newPerlPyErr(&py_err);
 
     ENTER_PYTHON;
     PyErr_Fetch(&py_err->type, &py_err->value, &py_err->traceback);
@@ -241,34 +219,7 @@ PyO_transplant(self, donor)
      SV* self
      SV* donor
    CODE:
-     /* This is only here to support the STORABLE_thaw implementation.
-      * What this method does is to steal the pointer from another
-      * Python::Object object.
-      */
-     ASSERT_LOCK_PERL;
-     if (SvROK(donor) || sv_derived_from(donor, "Python::Object")) {
-        MAGIC *mg;
-        donor = SvRV(donor);
-        mg = mg_find(donor, '~');
-    if (SvIOK(donor) && mg && mg->mg_virtual == &vtbl_free_pyo) {
-       SV* self_sv = SvRV(self);
-       sv_setiv(self_sv, SvIV(donor));
-           mg->mg_virtual = 0;  /* since sv_unmagic() would call it */
-       sv_unmagic(donor, '~');
-       SvOK_off(donor);
-
-       sv_magic(self_sv, 0, '~', 0, 0);
-           mg = mg_find(self_sv, '~');
-       if (!mg)
-        croak("Can't assign magic to Python::Object");
-        mg->mg_virtual = &vtbl_free_pyo;
-            SvREADONLY(self_sv);
-        }
-        else
-       croak("Bad donor content");
-     }
-     else
-    croak("Bad donor");
+     PerlPyObject_transplant(self, donor);
 
 
 NewPyObjectX *
@@ -422,6 +373,26 @@ PyObject_SetItem(o, key, v)
      RETVAL
 
 int
+PySequence_Contains(o, key)
+    PyObject *o
+    SV *key
+    PREINIT:
+        dCTX;
+        PyObject *py_key;
+    CODE:
+        PYTHON_LOCK;
+        py_key = sv2pyo(key);
+        PERL_UNLOCK;
+        RETVAL = py_key ? PySequence_Contains(o, py_key) : -1;
+        Py_XDECREF(py_key);
+        if (RETVAL < 0)
+            croak_on_py_exception();
+        ENTER_PERL;
+    OUTPUT:
+        RETVAL
+
+
+int
 PyObject_DelItem(o, key)
      PyObject *o
      SV *key
@@ -549,17 +520,19 @@ PyObject_Str(o,...)
      ASSERT_LOCK_PERL;
      ENTER_PYTHON;
      str_o = (ix == 1) ? PyObject_Str(o) : PyObject_Repr(o);
+     if (!str_o)
+         croak_on_py_exception();
+     Py_ssize_t length;
+     const char *text = PyUnicode_AsUTF8AndSize(str_o, &length);
+     if (!text) {
+         Py_DECREF(str_o);
+         croak_on_py_exception();
+     }
      PERL_LOCK;
-     if (str_o && PyUnicode_Check(str_o)) {
-    RETVAL = newSVpvn(PyUnicode_AsUTF8(str_o),
-              PyUnicode_GetLength(str_o));
-     }
-     else {
-    RETVAL = newSV(0);
-     }
-     Py_XDECREF(str_o);
-     PYTHON_UNLOCK;
-     ASSERT_LOCK_PERL;
+     RETVAL = newSVpvn_utf8(text, length, 1);
+     PERL_UNLOCK;
+     Py_DECREF(str_o);
+     ENTER_PERL;
    OUTPUT:
      RETVAL
 
@@ -887,7 +860,10 @@ raise(type, value)
     type_pyo = sv2pyo(type);
     value_pyo = sv2pyo(value);
     PERL_UNLOCK;
-    PyErr_SetObject(type_pyo, value_pyo);
+    if (type_pyo && value_pyo)
+        PyErr_SetObject(type_pyo, value_pyo);
+    Py_XDECREF(type_pyo);
+    Py_XDECREF(value_pyo);
     croak_on_py_exception();
 
 BOOT:
@@ -960,7 +936,7 @@ as_string(self,...)
         }
         Py_XDECREF(str);
         ENTER_PERL;
-    if (*SvEND(RETVAL) != '\n')
+    if (!SvCUR(RETVAL) || SvEND(RETVAL)[-1] != '\n')
         sv_catpvn(RETVAL, "\n", 1);
       OUTPUT:
     RETVAL
@@ -975,21 +951,6 @@ as_bool(self,...)
       OUTPUT:
         RETVAL
 
-void
-DESTROY(self)
-    PerlPyErr *self
-      PREINIT:
-        dCTX;
-      CODE:
-    /* printf("Destructing Python::Err %p\n", self); */
-    ASSERT_LOCK_PERL;
-    ENTER_PYTHON;
-    Py_XDECREF(self->type);
-    Py_XDECREF(self->value);
-    Py_XDECREF(self->traceback);
-    ENTER_PERL;
-    Safefree(self);
-    ASSERT_LOCK_PERL;
 
 SV*
 Exception(...)

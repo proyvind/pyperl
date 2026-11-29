@@ -16,7 +16,7 @@ ROOT = Path(__file__).resolve().parent
 XS = ROOT / "Python-Object"
 PERL = os.environ.get("PERL", "perl")
 MAKE = os.environ.get("MAKE", "make")
-MULTI_PERL = (ROOT / "MULTI_PERL").is_file()
+MULTI_PERL = os.environ.get("PYPERL_MULTI_PERL") == "1" or (ROOT / "MULTI_PERL").is_file()
 BOOT_FROM_PERL = (ROOT / "BOOT_FROM_PERL").is_file()
 
 compile_flags = shlex.split(
@@ -49,8 +49,6 @@ if MULTI_PERL:
     sources.append("thrd_ctx.c")
 if BOOT_FROM_PERL:
     macros.append(("BOOT_FROM_PERL", None))
-else:
-    sources.append("perlxsi.c")
 
 use_dlopen = not BOOT_FROM_PERL and dlsrc == "dl_dlopen.xs"
 extensions = [
@@ -61,7 +59,7 @@ extensions = [
         extra_compile_args=compile_flags,
         extra_link_args=[] if BOOT_FROM_PERL else link_flags,
         depends=["lang_lock.h", "lang_map.h", "perlmodule.h", "pyo.h",
-                 "pycompat.h", "svrv_object.h", "thrd_ctx.h", "try_perlapi.h",
+                 "svrv_object.h", "thrd_ctx.h", "try_perlapi.h",
                  "Python-Object/PerlPyErr.h"],
     )
 ]
@@ -74,18 +72,42 @@ if use_dlopen:
 
 class BuildExt(build_ext):
     def run(self):
+        mode = "multi" if MULTI_PERL else "shared"
+        self.build_temp = str(Path(self.build_temp) / mode)
+        work = Path(self.build_temp).resolve() / "xs"
+        xs_build = work / "Python-Object"
+        xs_build.mkdir(parents=True, exist_ok=True)
+        for path in XS.rglob("*"):
+            if path.is_file() and (
+                path.suffix in {".pm", ".xs", ".h", ".py"}
+                or path.name in {"Makefile.PL", "MANIFEST", "typemap"}
+            ) and "blib" not in path.relative_to(XS).parts:
+                target = xs_build / path.relative_to(XS)
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(path, target)
+        for header in ROOT.glob("*.h"):
+            shutil.copy2(header, work)
         if not BOOT_FROM_PERL:
-            subprocess.run([PERL, "-MExtUtils::Embed", "-e", "xsinit"],
-                           cwd=ROOT, check=True)
-        environment = {**os.environ, "PYTHON": sys.executable}
-        subprocess.run([PERL, "Makefile.PL"], cwd=XS, env=environment, check=True)
-        subprocess.run([MAKE], cwd=XS, env=environment, check=True)
+            xsinit = work / "perlxsi.c"
+            if not xsinit.is_file():
+                subprocess.run([PERL, "-MExtUtils::Embed", "-e", "xsinit",
+                                "--", "-o", str(xsinit)], cwd=work, check=True)
+            self.extensions[0].sources = [*sources, str(xsinit)]
+        environment = {
+            **os.environ,
+            "PYTHON": sys.executable,
+            "PYPERL_MULTI_PERL": "1" if MULTI_PERL else "0",
+            "PYPERL_BOOT_FROM_PERL": "1" if BOOT_FROM_PERL else "0",
+        }
+        subprocess.run([PERL, "Makefile.PL"], cwd=xs_build, env=environment, check=True)
+        subprocess.run([MAKE], cwd=xs_build, env=environment, check=True)
         super().run()
         destination = Path(self.build_lib) / "_pyperl"
         if destination.exists():
             shutil.rmtree(destination)
         for kind in ("lib", "arch"):
-            shutil.copytree(XS / "blib" / kind, destination, dirs_exist_ok=True)
+            shutil.copytree(xs_build / "blib" / kind, destination, dirs_exist_ok=True,
+                            ignore=shutil.ignore_patterns(".exists", "*.bs"))
         if self.inplace:
             local = ROOT / "_pyperl"
             if local.exists():
@@ -104,6 +126,7 @@ setup(
     description="Embed a Perl interpreter in Python",
     url="https://github.com/proyvind/pyperl",
     author="ActiveState",
+    python_requires=">=3.10",
     py_modules=["_pyperl_bootstrap", "dbi", "dbi2", "perlpickle", "perlmod"],
     ext_modules=extensions,
     cmdclass={"build_ext": BuildExt},

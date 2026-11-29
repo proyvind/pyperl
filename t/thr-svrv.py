@@ -8,7 +8,7 @@ except:
 
 import perl
 if not perl.MULTI_PERL:
-    print("1..0")
+    print("1..0 # SKIP requires MULTI_PERL")
     sys.exit(0)
 
 # This tests behaviour of perl objects passed from one

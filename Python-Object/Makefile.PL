@@ -9,11 +9,13 @@ chomp($pyinc, $pylib, $pysitelib);
 my @define;
 my @libs;
 
-push(@define, "MULTI_PERL") if -f "../MULTI_PERL";
+my $multi = ($ENV{PYPERL_MULTI_PERL} || '') eq '1' || -f '../MULTI_PERL';
+my $boot = ($ENV{PYPERL_BOOT_FROM_PERL} || '') eq '1' || -f '../BOOT_FROM_PERL';
+push(@define, "MULTI_PERL") if $multi;
 
-push(@libs, $pylib) if -f "../BOOT_FROM_PERL" && length $pylib;
+push(@libs, $pylib) if $boot && length $pylib;
 
-if (-f "../BOOT_FROM_PERL") {
+if ($boot) {
     push(@define, "BOOT_FROM_PERL");
     push(@extra, OBJECT => "Object.o $pysitelib/perl.so");
 }
@@ -41,6 +43,7 @@ if (@libs) {
 WriteMakefile(
     NAME	 => 'Python::Object',
     VERSION_FROM => 'Object.pm',
+    depend       => {'Object$(OBJ_EXT)' => join(' ', glob('../*.h'), 'PerlPyErr.h')},
     INC          => $pyinc,
     @extra,
     dist         => { COMPRESS => 'xz -9f', SUFFIX => 'xz', },

@@ -1,9 +1,16 @@
-/* Copyright 2001 ActiveState
- */
+#ifndef PYPERL_PYO_H
+#define PYPERL_PYO_H
 
-extern SV* newPerlPyObject_noinc(PyObject *pyo);
-extern SV* newPerlPyObject_inc(PyObject *pyo);
-extern PyObject* PerlPyObject_pyo(SV* sv);
-extern PyObject* PerlPyObject_pyo_or_null(SV* sv);
+/* Copyright 2001 ActiveState */
+#include "Python-Object/PerlPyErr.h"
 
-extern MGVTBL vtbl_free_pyo;
+SV *newPerlPyObject_noinc(PyObject *object);
+SV *newPerlPyObject_inc(PyObject *object);
+PyObject *PerlPyObject_pyo(SV *reference);
+PyObject *PerlPyObject_pyo_or_null(SV *reference);
+void PerlPyObject_transplant(SV *target, SV *donor);
+
+SV *newPerlPyErr(PerlPyErr **error);
+PerlPyErr *PerlPyErr_from_sv(SV *reference);
+
+#endif

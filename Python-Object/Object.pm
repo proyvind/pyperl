@@ -158,6 +158,12 @@ sub AUTOLOAD {
 
 package Python;
 
+sub _pyperl_array_splice {
+    my ($array, $start, $remove, @replacement) = @_;
+    splice @$array, $start, $remove, @replacement;
+    return;
+}
+
 # set up some aliases
 *hasattr = \&PyObject_HasAttr;
 *getattr = \&PyObject_GetAttr;
@@ -223,7 +229,8 @@ sub FETCH {
 }
 
 sub EXISTS {
-    $_[0][0]->has_key($_[1]);
+    my ($self, $key) = @_;
+    Python::PySequence_Contains($self->[0], $key);
 }
 
 sub STORE {

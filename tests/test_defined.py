@@ -22,7 +22,6 @@ class TestPyPerlDefined(unittest.TestCase):
 
         self.assertTrue(perl.defined("$Foo::bar"))
 
-        self.assertTrue(perl.defined("$Foo::bar"))
 
 if __name__ == "__main__":
     unittest.main()

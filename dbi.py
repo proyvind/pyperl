@@ -30,30 +30,29 @@ Python's own DB API.
 
 import perl
 
-perl.require("DBI")
+def connect(data_source, username, password="", **attributes):
+    """Connect using a Perl DBI data source name and optional attributes."""
+    perl.require("DBI")
+    return perl.callm("connect", "DBI", data_source, username, password,
+                      dict2hash(attributes))
 
-
-def connect(data_source, username, password="", **attr):
-        """Make a new connection to the database
-
-The first parameter is the data_source string (something beginning with "DBI:").
-Then there is a username and a password and at last other named configuration
-parameters like; RaiseError, PrintError and AutoCommit.
-"""
-        return perl.callm("connect", "DBI", data_source, username, password,
-                          dict2hash(attr))
 
 def available_drivers():
-        return perl.callm_tuple("available_drivers", "DBI")
+    perl.require("DBI")
+    return perl.callm_tuple("available_drivers", "DBI")
+
 
 def data_sources(driver):
-        return perl.callm_tuple("data_sources", "DBI", driver)
+    perl.require("DBI")
+    return perl.callm_tuple("data_sources", "DBI", driver)
+
 
 def trace(level, filename=None):
-        return perl.callm("trace", "DBI", level, filename)
+    perl.require("DBI")
+    return perl.callm("trace", "DBI", level, filename)
 
-def dict2hash(dict):
-        hash = perl.get_ref("%")
-        hash.update(dict)
-        return hash
 
+def dict2hash(mapping):
+    result = perl.get_ref("%")
+    result.update(mapping)
+    return result

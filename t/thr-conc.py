@@ -2,7 +2,7 @@
 
 import perl
 if not perl.MULTI_PERL:
-        print("1..0")
+        print("1..0 # SKIP requires MULTI_PERL")
         raise SystemExit
 
 print("1..10")

@@ -8,7 +8,6 @@
 #include <perl.h>
 #include <Python.h>
 
-#include "pycompat.h"
 #include "thrd_ctx.h"
 #include "perlmodule.h"
 #include "svrv_object.h"
@@ -110,7 +109,7 @@ PerlInterpreter *main_perl = 0;
 
 #endif /* MULTI_PERL */
 
-#include "Python-Object/PerlPyErr.h"
+#include "pyo.h"
 
 
 void
@@ -121,26 +120,23 @@ propagate_errsv()
 
     ASSERT_LOCK_BOTH;
 
-    if (SvROK(ERRSV) && sv_derived_from(ERRSV, "Python::Err")) {
-    IV tmp = SvIV((SV*)SvRV(ERRSV));
-    PerlPyErr *py_err = INT2PTR(PerlPyErr *,tmp);
-    
-    /* We want to keep the Exception object valid also after restore,
-     * so increment reference counts first.
-     */
-    Py_XINCREF(py_err->type);
-    Py_XINCREF(py_err->value);
-    Py_XINCREF(py_err->traceback);
-
-    PyErr_Restore(py_err->type, py_err->value, py_err->traceback);
+    PerlPyErr *py_err = PerlPyErr_from_sv(ERRSV);
+    if (py_err) {
+        PyErr_Restore(Py_XNewRef(py_err->type), Py_XNewRef(py_err->value),
+                      Py_XNewRef(py_err->traceback));
     }
     else {
-    char *s;
-    PYTHON_UNLOCK;
-    s = SvPV(ERRSV, n_a);
-    ENTER_PYTHON;
-    PyErr_SetString(PerlError, s);
-    PERL_LOCK;
+        PyObject *message;
+        const char *text;
+        PYTHON_UNLOCK;
+        text = SvPV(ERRSV, n_a);
+        PYTHON_LOCK;
+        message = PyUnicode_DecodeUTF8(text, n_a,
+                                      SvUTF8(ERRSV) ? "strict" : "replace");
+        if (message) {
+            PyErr_SetObject(PerlError, message);
+            Py_DECREF(message);
+        }
     }
 
     ASSERT_LOCK_BOTH;
@@ -148,177 +144,141 @@ propagate_errsv()
 
 
 PyObject *
-call_perl(const char *method, SV* obj, I32 gimme,
-      PyObject *args,
-      PyObject *keywds)
+call_perl(const char *method, SV *object, I32 context,
+          PyObject *args, PyObject *kwargs)
 {
-    PyObject *m_obj = 0;
-    SV* func = 0;
-    int argfirst = 0;
-    Py_ssize_t i, arglen;
-    int ret_count;
-    PyObject *ret_val;
-    int errsv;
+    PyObject *method_name = NULL;
+    PyObject *result = NULL;
+    Py_ssize_t first_argument = 0;
+    Py_ssize_t argc = PyTuple_GET_SIZE(args);
+    SV *function = NULL;
+    bool owns_function = false;
+    I32 returned;
     dCTXP;
-    dSP;   /* perl stack */
-
-    ASSERT_LOCK_PYTHON;
     SET_CUR_PERL;
 
-    assert(PyTuple_Check(args));
-    arglen = PyTuple_Size(args);
-
-    if (method) {
-    if (!*method) {
-        if (arglen < (obj ? 1 : 2)) {
-        PyErr_SetString(PerlError, "Need both a method name and a object/class");
-        ASSERT_LOCK_PYTHON;
-        return NULL;
+    if (kwargs) {
+        PyObject *context_arg = PyDict_GetItemString(kwargs, "__wantarray__");
+        if (context_arg) {
+            int truth = context_arg == Py_None ? 0 : PyObject_IsTrue(context_arg);
+            if (truth < 0)
+                return NULL;
+            context = context_arg == Py_None ? G_VOID : truth ? G_ARRAY : G_SCALAR;
         }
-        m_obj = PyTuple_GetItem(args, 0);
-        m_obj = PyObject_Str(m_obj); /* need decrement refcount after call */
-        if (!m_obj)
-            return NULL;
-        method = PyUnicode_AsUTF8(m_obj);
-        if (!method) {
-            Py_DECREF(m_obj);
-            return NULL;
+        Py_ssize_t position = 0;
+        PyObject *key, *value;
+        while (PyDict_Next(kwargs, &position, &key, &value)) {
+            if (!PyUnicode_AsUTF8(key))
+                return NULL;
         }
-        argfirst = 1;
     }
-    else if (!obj && !arglen) {
+
+    if (method && !*method) {
+        Py_ssize_t length;
+        if (argc < (object ? 1 : 2)) {
+            PyErr_SetString(PerlError, "Need both a method name and a object/class");
+            return NULL;
+        }
+        method_name = PyObject_Str(PyTuple_GET_ITEM(args, 0));
+        if (!method_name)
+            return NULL;
+        method = PyUnicode_AsUTF8AndSize(method_name, &length);
+        if (!method || memchr(method, '\0', length)) {
+            if (method)
+                PyErr_SetString(PyExc_ValueError, "Perl method name contains a null byte");
+            Py_DECREF(method_name);
+            return NULL;
+        }
+        first_argument = 1;
+    }
+    else if (method && !object && !argc) {
         PyErr_SetString(PerlError, "Missing object/class");
-        ASSERT_LOCK_PYTHON;
         return NULL;
     }
-    }
-    else if (obj) {
-    func = obj;
-    obj = 0;
-    }
-    else {
-    if (arglen < 1) {
-        PyErr_SetString(PerlError, "Missing function argument");
-        ASSERT_LOCK_PYTHON;
-        return NULL;
-    }
-    PERL_LOCK;
-    func = pyo2sv(PyTuple_GetItem(args, 0));
-    argfirst = 1;
-    PERL_UNLOCK;
-    }
-
-    if (keywds) {
-    PyObject *o;
-    assert(PyDict_Check(keywds));
-
-    if ((o = PyDict_GetItemString(keywds, "__wantarray__"))) {
-        int truth = o == Py_None ? 0 : PyObject_IsTrue(o);
-        if (truth < 0) {
-            if (func && argfirst) {
-                PERL_LOCK;
-                SvREFCNT_dec(func);
-                PERL_UNLOCK;
-            }
-            Py_XDECREF(m_obj);
+    else if (!method) {
+        if (object) {
+            function = object;
+            object = NULL;
+        }
+        else if (argc) {
+            owns_function = true;
+            first_argument = 1;
+        }
+        else {
+            PyErr_SetString(PerlError, "Missing function argument");
             return NULL;
         }
-        gimme = o == Py_None ? G_VOID : truth ? G_ARRAY : G_SCALAR;
     }
-    }
-
-    /* At this point we should know we have enough arguments to actually
-     * call out, so we start setting up the stack
-     */
 
     PERL_LOCK;
-  
+    PERL_PIN;
+    dSP;
     ENTER;
     SAVETMPS;
-
+    save_scalar(PL_errgv);
+    if (owns_function)
+        function = sv_2mortal(pyo2sv(PyTuple_GET_ITEM(args, 0)));
     PUSHMARK(SP);
-
-    if (obj)
-    XPUSHs(obj);
-
-    for (i = argfirst; i < arglen; i++) {
-    XPUSHs(sv_2mortal(pyo2sv(PyTuple_GET_ITEM(args, i))));
-    }
-
-    /* push keyword arguments too if there are any */
-    if (keywds) {
-    Py_ssize_t pos = 0;
-    PyObject *key;
-    const char *key_str;
-    PyObject *val;
-    while (PyDict_Next(keywds, &pos, &key, &val)) {
-        assert(PyUnicode_Check(key));
-        key_str = PyUnicode_AsUTF8(key);
-      
-        if (key_str[0] == '_' && key_str[1] == '_')
-        continue;
-
-        XPUSHs(sv_2mortal(newSVpv(key_str, 0)));
-        XPUSHs(sv_2mortal(pyo2sv(val)));
-    }
-    }
-
-    PUTBACK;
-
-    PYTHON_UNLOCK;
-
-    if (method)
-    ret_count = call_method(method, gimme | G_EVAL);
-    else {
-    ret_count = call_sv(func, gimme | G_EVAL);
-    if (argfirst == 1)
-        SvREFCNT_dec(func);
-    }
-    errsv = SvROK(ERRSV) || SvTRUE(ERRSV);
-
-    SPAGAIN;
-
-    ENTER_PYTHON;
-    PERL_LOCK;
-
-    if (errsv) {
-    SP -= ret_count;
-    propagate_errsv();
-    ret_val = NULL;
-    }
-    else {
-    if (gimme == G_ARRAY || ret_count > 1) {
-        ret_val = PyTuple_New(ret_count);
-        for (i = ret_count; i > 0; i--) {
-            SV *value = POPs;
-            if (ret_val) {
-                PyObject *item = sv2pyo(value);
-                if (item)
-                    PyTuple_SET_ITEM(ret_val, i - 1, item);
-                else
-                    Py_CLEAR(ret_val);
-            }
+    if (object)
+        XPUSHs(object);
+    for (Py_ssize_t i = first_argument; i < argc; i++)
+        XPUSHs(sv_2mortal(pyo2sv(PyTuple_GET_ITEM(args, i))));
+    if (kwargs) {
+        Py_ssize_t position = 0;
+        PyObject *key, *value;
+        while (PyDict_Next(kwargs, &position, &key, &value)) {
+            const char *name = PyUnicode_AsUTF8(key);
+            if (name[0] == '_' && name[1] == '_')
+                continue;
+            XPUSHs(sv_2mortal(pyo2sv(key)));
+            XPUSHs(sv_2mortal(pyo2sv(value)));
         }
     }
-    else if (ret_count == 1) {
-        ret_val = sv2pyo(POPs);
-    }
-    else {
-        ret_val = Py_BuildValue("");  /* None */
-    }
-    }
-
+    PUTBACK;
     PYTHON_UNLOCK;
 
-    PUTBACK;
+    returned = method ? call_method(method, context | G_EVAL)
+                      : call_sv(function, context | G_EVAL);
+    SPAGAIN;
+    PYTHON_LOCK;
+    if (SvROK(ERRSV) || SvTRUE(ERRSV)) {
+        SP -= returned;
+        PUTBACK;
+        propagate_errsv();
+    }
+    else if (context == G_ARRAY || returned > 1) {
+        result = PyTuple_New(returned);
+        for (I32 i = returned; i > 0; i--) {
+            SV *value = POPs;
+            if (result) {
+                PyObject *item = sv2pyo(value);
+                if (item)
+                    PyTuple_SET_ITEM(result, i - 1, item);
+                else {
+                    SP -= i - 1;
+                    PUTBACK;
+                    Py_CLEAR(result);
+                    break;
+                }
+            }
+        }
+        PUTBACK;
+    }
+    else if (returned == 1) {
+        SV *value = POPs;
+        PUTBACK;
+        result = sv2pyo(value);
+    }
+    else
+        result = Py_NewRef(Py_None);
+
+    PYTHON_UNLOCK;
     FREETMPS;
     LEAVE;
-
+    PERL_UNPIN;
     ENTER_PYTHON;
-    Py_XDECREF(m_obj);
-
-    ASSERT_LOCK_PYTHON;
-    return ret_val;
+    Py_XDECREF(method_name);
+    return result;
 }
 
 
@@ -327,10 +287,7 @@ call_perl(const char *method, SV* obj, I32 gimme,
 #include "opcode.c"
 
 static PyObject *
-safecall(self, args, keywds)
-     PyObject *self;
-     PyObject *args;
-     PyObject *keywds;
+safecall(PyObject *self, PyObject *args, PyObject *keywds)
 {
     char *root;
     char *op_mask;
@@ -447,49 +404,35 @@ unsafe_call_perl(const char *method, SV* obj, I32 gimme,
 
 
 static PyObject *
-call(self, args, keywds)
-     PyObject *self;
-     PyObject *args;
-     PyObject *keywds;
+call(PyObject *self, PyObject *args, PyObject *keywds)
 {
     return CALL_PERL(0, 0, G_SCALAR, args, keywds);
 }
 
 
 static PyObject *
-call_tuple(self, args, keywds)
-     PyObject *self;
-     PyObject *args;
-     PyObject *keywds;
+call_tuple(PyObject *self, PyObject *args, PyObject *keywds)
 {
     return CALL_PERL(0, 0, G_ARRAY, args, keywds);
 }
 
 
 static PyObject *
-callm(self, args, keywds)
-     PyObject *self;
-     PyObject *args;
-     PyObject *keywds;
+callm(PyObject *self, PyObject *args, PyObject *keywds)
 {
     return CALL_PERL("", 0, G_SCALAR, args, keywds);
 }
 
 
 static PyObject *
-callm_tuple(self, args, keywds)
-     PyObject *self;
-     PyObject *args;
-     PyObject *keywds;
+callm_tuple(PyObject *self, PyObject *args, PyObject *keywds)
 {
     return CALL_PERL("", 0, G_ARRAY, args, keywds);
 }
 
 
 static PyObject *
-eval(self, args)
-     PyObject *self;
-     PyObject *args;
+eval(PyObject *self, PyObject *args)
 {
     char* code;
     SV* res_sv;
@@ -504,17 +447,18 @@ eval(self, args)
 
     ENTER_PERL;
     SET_CUR_PERL;
+    PERL_PIN;
 
     ENTER;
     SAVETMPS;
+    save_scalar(PL_errgv);
     RESTORE_UNSAFE_ENV;
 
     fflush(stdout);
     res_sv = eval_pv(code, FALSE);
     errsv = SvROK(ERRSV) || SvTRUE(ERRSV);
   
-    ENTER_PYTHON;
-    PERL_LOCK;
+    PYTHON_LOCK;
 
     if (errsv) {
     propagate_errsv();
@@ -528,6 +472,7 @@ eval(self, args)
 
     FREETMPS;
     LEAVE;
+    PERL_UNPIN;
 
     ENTER_PYTHON;
     return res_pyo;
@@ -535,9 +480,7 @@ eval(self, args)
 
 
 static PyObject *
-require(self, args)
-     PyObject *self;
-     PyObject *args;
+require(PyObject *self, PyObject *args)
 {
     char *module;
     SV *code;
@@ -554,9 +497,11 @@ require(self, args)
 
     ENTER_PERL;
     SET_CUR_PERL;
+    PERL_PIN;
 
     ENTER;
     SAVETMPS;
+    save_scalar(PL_errgv);
     RESTORE_UNSAFE_ENV;
 
     code = newSVpv("require ", 0);
@@ -566,8 +511,7 @@ require(self, args)
     SvREFCNT_dec(code);
     errsv = SvROK(ERRSV) || SvTRUE(ERRSV);
 
-    ENTER_PYTHON;
-    PERL_LOCK;
+    PYTHON_LOCK;
 
     if (errsv) {
     propagate_errsv();
@@ -581,6 +525,7 @@ require(self, args)
 
     FREETMPS;
     LEAVE;
+    PERL_UNPIN;
 
     ENTER_PYTHON;
     return res_pyo;
@@ -588,9 +533,7 @@ require(self, args)
 
 
 static PyObject *
-defined(self, args)
-     PyObject *self;
-     PyObject *args;
+defined(PyObject *self, PyObject *args)
 {
     char *name;
     char type;
@@ -640,10 +583,7 @@ defined(self, args)
 
 
 static PyObject *
-get_ref(self, args, keywds)
-     PyObject *self;
-     PyObject *args;
-     PyObject *keywds;
+get_ref(PyObject *self, PyObject *args, PyObject *keywds)
 {
     char *name;
     int create = 0;
@@ -656,7 +596,7 @@ get_ref(self, args, keywds)
     ASSERT_LOCK_PYTHON;
 
     /* Establish 'name' and 'create' */
-    if (!PyArg_ParseTupleAndKeywords(args, keywds, "s|i:perl.get_ref", kwlist,
+    if (!PyArg_ParseTupleAndKeywords(args, keywds, "s|p:perl.get_ref", kwlist,
                      &name, &create))
     return NULL;
 
@@ -770,7 +710,6 @@ static PyMethodDef PerlMethods[] = {
 };
 
 
-#if PY_MAJOR_VERSION >= 3
 static struct PyModuleDef ModuleDef = {
         PyModuleDef_HEAD_INIT,
         "perl",
@@ -782,26 +721,12 @@ static struct PyModuleDef ModuleDef = {
         NULL,
         NULL
 };
-#endif
-
-
-#if PY_MAJOR_VERSION < 3
-void
-#ifdef DL_HACK
-initperl2()
-#else
-initperl()
-#endif
-
-#else
 
 PyMODINIT_FUNC
 #ifdef DL_HACK
-PyInit_perl2()
+PyInit_perl2(void)
 #else
-PyInit_perl()
-#endif
-
+PyInit_perl(void)
 #endif
 {
     PyObject *m;
@@ -817,9 +742,7 @@ PyInit_perl()
     if (initialize_perl_runtime() < 0)
         return NULL;
 #endif
-#ifdef DO_THREAD
     lang_lock_init();
-#endif
 #ifdef MULTI_PERL
     thrd_ctx_init();
 #elif !defined(BOOT_FROM_PERL)

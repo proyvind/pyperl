@@ -7,56 +7,36 @@ arbitrary Perl code, load any Perl modules and make calls directly
 into Perl functions.  The Perl code invoked can call back into Python
 as it see fit.
 
-You can select between 2 flavours for how to build the Perl for Python
-extension.  Which flavour to build is selected by the presence (or
-absence) of the MULTI_PERL file in this directory.  When MULTI_PERL is
-enabled, each python thread will get its own separate perl
-interpreter.  For -DMULTI_PERL builds an ithread eanabled perl is
-required.  It means that if you build your own perl you should pass
-the -Dusethreads option to 'Configure'.
+Build and test
+--------------
 
-Perl 5.6.0 or better is required.  Python 1.5.2 or better is required.
+PyPerl requires CPython 3.10 or newer, a C compiler with C11 support,
+GNU Make and Perl 5 with its development headers and a shared libperl.
+For Debian and Ubuntu, install build-essential, python3-dev, perl and
+libperl-dev. Builds bundle Python::Object for the same Perl ABI used at
+compile time. Rebuild after switching to an incompatible Perl ABI.
 
-Before you can build the Python extension module you should build the
-Python::Object module for Perl.  This allow Perl to access Python
-objects passed in from python calls.  This must be built first, since
-perlmodule.c reference it and want to link with it.
+Install from the project directory with:
 
-There are also some patches to perl and python itself within the
-patches/ directory that you might want to apply before you build.
-The patches/README file tell you what you get.
+    python -m pip install .
 
-Build instructions:
+For local development, build the extensions in place and run both suites:
 
-  - make sure your PATH is set up so that 'perl' and 'python'
-    reference the versions of the language interpreters that you
-    want to use.
+    python setup.py build_ext --inplace
+    python -m unittest discover -v
+    PYTHONPATH="$PWD" PYTHONUNBUFFERED=1 prove --exec "python -X faulthandler" t/*.py
 
-  - If you are using Python-1.5.2, then you need to install
-    the Distutils package version 0.9 or better first.
+By default all Python threads share a single Perl interpreter. Use
+PYPERL_MULTI_PERL=1 when building to give each thread its own interpreter.
+The legacy MULTI_PERL marker file is also recognized. This mode requires
+Perl built with ithreads. Perl references belong to their originating
+interpreter and operations on them from another interpreter raise
+ValueError. Run the test commands again after switching modes.
 
-  - Run these commands:
-
-      (cd Python-Object; perl Makefile.PL; make install)
-      python setup.py install
-
-  - You should now be able to run the test.py test script.
-
-      python test.py
-
-
-The Perl for Python extension is known to work on Linux i386, Sparc
-Solaris and MS-Windows.
-
-The API for using perl from python is documented in the perlmodule.pod
-file.  The file can be converted to other formats with the pod2* tools
-that come with perl.
-
-The project home page is <http://www.zope.org/Wikis/zope-perl>.
-Source code releases are made available from
-<ftp://ftp.ActiveState.com/Zope-Perl/>.  Bug reports, suggestions and
-questions about this stuff can be sent to the <zope-perl@zope.org>
-mailing list.
+The Python API is documented in perlmodule.pod. See
+Python-Object/Object.pm and Python-Object/lib/Python.pm for the Perl
+side of the bridge. The dbi and dbi2 adapters additionally require
+Perl's DBI and a driver for the chosen database.
 
 --------------------------------------------------------------------
 (C) 2000-2001 ActiveState.

@@ -1,9 +1,6 @@
-recursive-include . *.py
-recursive-include . *.pm
-include *.h
-include *.c
-include Changes
-include README
-include TODO
-include opts.pl
-recursive-include Python-Object *
+include Changes README TODO perlmodule.pod
+include *.h opcode.c opts.pl
+recursive-include Python-Object *.pm *.xs *.h Makefile.PL MANIFEST typemap pyinc.py
+prune Python-Object/blib
+recursive-include tests *.py
+recursive-include t *.py *.pm

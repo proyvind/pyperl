@@ -10,16 +10,11 @@ print("ok 1")
 if not perl.eval("substr('abcd', 0, 3)") == "abc": print("not", end=' ')
 print("ok 2")
 
-# can we pass hashes both ways
-if perl.MULTI_PERL:
-    print("actually skipping test 3...")
-    print("ok 3")
-else:
-    perl.eval("sub foo_elem { shift->{foo} }")
-    hash = perl.eval("{ foo => 42 }")
-
-    if not perl.call("foo_elem", hash) == 42: print("not", end=' ')
-    print("ok 3")
+perl.eval("sub foo_elem { shift->{foo} }")
+value = perl.eval("{ foo => 42 }")
+if perl.call("foo_elem", value) != 42:
+    print("not", end=" ")
+print("ok 3")
 
 # try to trap exceptions
 try:
@@ -55,12 +50,7 @@ if len(res) != 3 or res[0] != 1 or res[1] != 2 or res[2] != 3: print("not", end=
 print("ok 7")
 
 
-# can we call anonymous perl functions
-# can we pass hashes both ways
-if perl.MULTI_PERL:
-    print("actually skipping test 8...")
-    print("ok 8")
-else:
-    func = perl.eval("sub { $_[0] + $_[1] }")
-    if int(func(3, 4)) != 7: print("not", end=' ')
-    print("ok 8")
+func = perl.eval("sub { $_[0] + $_[1] }")
+if func(3, 4) != 7:
+    print("not", end=" ")
+print("ok 8")
