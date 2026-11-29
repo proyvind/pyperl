@@ -40,23 +40,19 @@ class TestPyPerlHashOp(unittest.TestCase):
         try:
             print((self.h.get(42)))
         except TypeError as v:
-            self.assertEqual(str(v), "a bytes-like object is required, not 'int'")
+            self.assertEqual(str(v), "perl hash key must be string")
 
     def test_hash_key_index(self):
         self.h["foo"] = 42
         self.assertEqual(len(self.h), 1)
         self.assertEqual(self.h["foo"], 42)
 
-    def test_hash_algoritm_order(self):
-        self.skipTest("Order doesn't to predictable...")
+    def test_hash_iteration(self):
         self.h["foo"] = 42
         self.h["bar"] = 21
-
-        # self.here we assume a certain order, which might get broken by another self.hash
-        # algoritim or other internal changes.  In that case fix the tests below.
-        self.assertEqual(list(self.h.keys()), ["bar", "foo"])
-        self.assertEqual(list(self.h.values()), [21, 42])
-        self.assertEqual(list(self.h.items()), [("bar", 21), ("foo", 42)])
+        self.assertCountEqual(self.h.keys(), ["bar", "foo"])
+        self.assertCountEqual(self.h.values(), [21, 42])
+        self.assertEqual(dict(self.h.items()), {"bar": 21, "foo": 42})
 
     def test_hash_has_key(self):
         self.h["bar"] = 21
@@ -80,9 +76,5 @@ class TestPyPerlHashOp(unittest.TestCase):
         del self.h["bar"]
         self.assertEqual(list(self.h.keys()), ["foo"])
 
-def test_main():
-    from test import test_support
-    test_support.run_unittest(TestPyPerlHashOp)
-
 if __name__ == "__main__":
-    test_main()
+    unittest.main()

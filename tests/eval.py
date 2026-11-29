@@ -12,9 +12,5 @@ Python::eval("n/2");
 """), 2.0);
 
 
-def test_main():
-    from test import test_support
-    test_support.run_unittest(TestPyPerlEval)
-
 if __name__ == "__main__":
-    test_main()
+    unittest.main()

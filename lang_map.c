@@ -1,3 +1,4 @@
+#define PY_SSIZE_T_CLEAN
 /* Copyright 2000-2001 ActiveState
  *
  * This file contains various conversion function to map
@@ -32,19 +33,29 @@ pyo2sv(PyObject *o)
 	return newSV(0);
     }
     else if (PyUnicode_Check(o)) {
-	return newSVpvn(PyUnicode_AsUTF8(o), PyUnicode_GetLength(o));
+        Py_ssize_t length;
+        const char *text = PyUnicode_AsUTF8AndSize(o, &length);
+        if (!text) {
+            PyErr_Clear();
+            return newPerlPyObject_inc(o);
+        }
+        return newSVpvn_utf8(text, length, 1);
+    }
+    else if (PyBytes_Check(o)) {
+        return newSVpvn(PyBytes_AS_STRING(o), PyBytes_GET_SIZE(o));
     }
     else if (PyLong_Check(o)) {
-	return newSViv(PyLong_AsLong(o));
-    }
-    else if (PyLong_Check(o)) {
-	unsigned long tmp = PyLong_AsUnsignedLong(o);
-	if (tmp == (unsigned long)-1 && PyErr_Occurred()) {
-	    /* overflow, don't convert after all */
-	    PyErr_Clear();
-	    return newPerlPyObject_inc(o);
-	}
-	return newSVuv(tmp);
+        int overflow;
+        long long number = PyLong_AsLongLongAndOverflow(o, &overflow);
+        if (!overflow && number >= IV_MIN && number <= IV_MAX)
+            return newSViv((IV)number);
+        if (overflow >= 0) {
+            unsigned long long positive = PyLong_AsUnsignedLongLong(o);
+            if (!PyErr_Occurred() && positive <= UV_MAX)
+                return newSVuv((UV)positive);
+            PyErr_Clear();
+        }
+        return newPerlPyObject_inc(o);
     }
     else if (PyFloat_Check(o)) {
 	return newSVnv(PyFloat_AsDouble(o));
@@ -63,57 +74,41 @@ pyo2sv(PyObject *o)
 }
 
 
-PyObject*
-sv2pyo(SV* sv)
+static PyObject *
+scalar_string(SV *value)
 {
-    PyObject* po;
+    STRLEN length;
+    const char *text = SvPV(value, length);
+    PyObject *result = PyUnicode_DecodeUTF8(text, length, "strict");
+
+    if (!result && !SvUTF8(value) && PyErr_ExceptionMatches(PyExc_UnicodeDecodeError)) {
+        PyErr_Clear();
+        result = PyBytes_FromStringAndSize(text, length);
+    }
+    return result;
+}
+
+PyObject *
+sv2pyo(SV *sv)
+{
+    PyObject *object;
     dCTXP;
 
     ASSERT_LOCK_BOTH;
-
-    if (SvPOK(sv)) {
-	STRLEN len;
-	char *s = SvPV(sv, len);
-	po = Py_BuildValue("s#", s, len);
+    if (SvPOK(sv))
+        return scalar_string(sv);
+    if (SvNOK(sv))
+        return PyFloat_FromDouble(SvNV(sv));
+    if (SvIOK(sv)) {
+        if (SvIsUV(sv))
+            return PyLong_FromUnsignedLongLong(SvUV(sv));
+        return PyLong_FromLongLong(SvIV(sv));
     }
-    else if (SvNOK(sv)) {
-	po = Py_BuildValue("d", SvNV(sv));
+    if (SvROK(sv)) {
+        object = PerlPyObject_pyo_or_null(sv);
+        return object ? Py_NewRef(object) : PySVRV_New(sv);
     }
-    else if (SvIOK(sv)) {
-	po = Py_BuildValue("l", SvIV(sv));
-    }
-    else if (SvROK(sv) && sv_derived_from(sv, "Python::Object")) {
-        IV ival = SvIV(SvRV(sv));
-	if (ival) {
-	    po = INT2PTR(PyObject*, ival);
-	    Py_INCREF(po);
-	}
-	else {
-	    /* Bad PyObject substitution */
-	    po = Py_BuildValue("");
-	}
-    }
-    else if (SvROK(sv)) {
-	po = PySVRV_New(sv);
-    }
-    else if (!SvOK(sv)) {
-	po = Py_BuildValue("");
-    }
-    else {
-        /* XXX Let's just stringify all other stuff for now. */
-	STRLEN len;
-	char *s;
-
-	/* Switch to perl only mode in case there are some stringify
-         * overloading taking place here.  Is that actually possible?
-         */
-	PYTHON_UNLOCK;
-	s = SvPV(sv, len);
-	PYTHON_LOCK;
-	po = Py_BuildValue("s#", s, len);
-    }
-
-    ASSERT_LOCK_BOTH;
-    return po; 
+    if (!SvOK(sv))
+        return Py_NewRef(Py_None);
+    return scalar_string(sv);
 }
-

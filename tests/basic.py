@@ -63,9 +63,5 @@ sub foo2 {
             func = perl.eval("sub { $_[0] + $_[1] }")
             self.assertEqual(int(func(3, 4)), 7)
 
-def test_main():
-    from test import test_support
-    test_support.run_unittest(TestPyPerlBasic)
-
 if __name__ == "__main__":
-    test_main()
+    unittest.main()

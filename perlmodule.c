@@ -1,3 +1,4 @@
+#define PY_SSIZE_T_CLEAN
 /* Copyright 2000-2001 ActiveState
  *
  * This is a python extension module that embeds perl.
@@ -18,38 +19,87 @@
 static PyObject *PerlError;
 extern void xs_init (pTHXo);
 
+static char *perl_include;
+
+#ifndef BOOT_FROM_PERL
+static int
+initialize_perl_runtime(void)
+{
+    PyObject *bootstrap = PyImport_ImportModule("_pyperl_bootstrap");
+    PyObject *path;
+    char program[] = "pyperl";
+    char *arguments[] = {program, NULL};
+    char **argv = arguments;
+    int argc = 1;
+
+    if (!bootstrap)
+        return -1;
+    path = PyObject_GetAttrString(bootstrap, "perl_library");
+    Py_DECREF(bootstrap);
+    if (!path)
+        return -1;
+    {
+        PyObject *encoded = PyUnicode_EncodeFSDefault(path);
+        Py_DECREF(path);
+        if (!encoded)
+            return -1;
+        perl_include = PyMem_RawMalloc(PyBytes_GET_SIZE(encoded) + 3);
+        if (perl_include) {
+            memcpy(perl_include, "-I", 2);
+            memcpy(perl_include + 2, PyBytes_AS_STRING(encoded),
+                   PyBytes_GET_SIZE(encoded) + 1);
+        }
+        Py_DECREF(encoded);
+    }
+    if (!perl_include) {
+        PyErr_NoMemory();
+        return -1;
+    }
+    PERL_SYS_INIT(&argc, &argv);
+    return 0;
+}
+
+static PerlInterpreter *
+create_perl(void)
+{
+    PerlInterpreter *p = perl_alloc();
+    char *arguments[] = {
+        "pyperl", perl_include, "-mPython::Object", "-e", "$| = 1;", NULL
+    };
+
+    if (!p) {
+        PyErr_NoMemory();
+        return NULL;
+    }
+    PERL_SET_CONTEXT(p);
+    perl_construct(p);
+    if (perl_parse(p, xs_init, 5, arguments, NULL) || perl_run(p)) {
+        perl_destruct(p);
+        perl_free(p);
+        PERL_SET_CONTEXT(NULL);
+        PyErr_SetString(PyExc_ImportError, "Could not initialize embedded Perl");
+        return NULL;
+    }
+    return p;
+}
+#endif
+
 #ifdef MULTI_PERL
 
 PerlInterpreter *
 new_perl(void)
 {
-    PerlInterpreter *p;
-    char *embedding[] = { "", "-mPython::Object", "-e", "$| = 1;", NULL };
-
-    p = perl_alloc();
-#if 0
-    fprintf(stderr, "creating new perl %p\n", p); fflush(stderr);
-#endif
-    perl_construct(p);
-#ifdef BOOT_FROM_PERL
-    perl_parse(p, 0, 4, embedding, NULL);
-#else
-    perl_parse(p, xs_init, 4, embedding, NULL);
-#endif
-    perl_run(p);
-
-    return p;
+    return create_perl();
 }
 
 void
 free_perl(PerlInterpreter *p)
 {
-#if 0
-    fprintf(stderr, "destructing perl %p\n", p); fflush(stderr);
-#endif
+    PerlInterpreter *previous = PERL_GET_CONTEXT;
+    PERL_SET_CONTEXT(p);
     perl_destruct(p);
     perl_free(p);
-    PERL_SET_CONTEXT(0);
+    PERL_SET_CONTEXT(previous == p ? NULL : previous);
 }
 
 #else /* MULTI_PERL */
@@ -98,14 +148,14 @@ propagate_errsv()
 
 
 PyObject *
-call_perl(char *method, SV* obj, I32 gimme,
+call_perl(const char *method, SV* obj, I32 gimme,
       PyObject *args,
       PyObject *keywds)
 {
     PyObject *m_obj = 0;
     SV* func = 0;
     int argfirst = 0;
-    int i, arglen;
+    Py_ssize_t i, arglen;
     int ret_count;
     PyObject *ret_val;
     int errsv;
@@ -127,8 +177,13 @@ call_perl(char *method, SV* obj, I32 gimme,
         }
         m_obj = PyTuple_GetItem(args, 0);
         m_obj = PyObject_Str(m_obj); /* need decrement refcount after call */
-        assert(PyString_Check(m_obj));
+        if (!m_obj)
+            return NULL;
         method = PyUnicode_AsUTF8(m_obj);
+        if (!method) {
+            Py_DECREF(m_obj);
+            return NULL;
+        }
         argfirst = 1;
     }
     else if (!obj && !arglen) {
@@ -157,10 +212,18 @@ call_perl(char *method, SV* obj, I32 gimme,
     PyObject *o;
     assert(PyDict_Check(keywds));
 
-    if ( (o = PyDict_GetItemString(keywds, "__wantarray__"))) {
-        gimme = (o == Py_None)     ? G_VOID :
-            PyObject_IsTrue(o) ? G_ARRAY :
-                                 G_SCALAR;
+    if ((o = PyDict_GetItemString(keywds, "__wantarray__"))) {
+        int truth = o == Py_None ? 0 : PyObject_IsTrue(o);
+        if (truth < 0) {
+            if (func && argfirst) {
+                PERL_LOCK;
+                SvREFCNT_dec(func);
+                PERL_UNLOCK;
+            }
+            Py_XDECREF(m_obj);
+            return NULL;
+        }
+        gimme = o == Py_None ? G_VOID : truth ? G_ARRAY : G_SCALAR;
     }
     }
 
@@ -186,10 +249,10 @@ call_perl(char *method, SV* obj, I32 gimme,
     if (keywds) {
     Py_ssize_t pos = 0;
     PyObject *key;
-    char *key_str;
+    const char *key_str;
     PyObject *val;
     while (PyDict_Next(keywds, &pos, &key, &val)) {
-        assert(PyString_Check(key));
+        assert(PyUnicode_Check(key));
         key_str = PyUnicode_AsUTF8(key);
       
         if (key_str[0] == '_' && key_str[1] == '_')
@@ -211,7 +274,7 @@ call_perl(char *method, SV* obj, I32 gimme,
     if (argfirst == 1)
         SvREFCNT_dec(func);
     }
-    errsv = SvTRUE(ERRSV);
+    errsv = SvROK(ERRSV) || SvTRUE(ERRSV);
 
     SPAGAIN;
 
@@ -219,16 +282,23 @@ call_perl(char *method, SV* obj, I32 gimme,
     PERL_LOCK;
 
     if (errsv) {
-    while (ret_count--)
-        POPs;
+    SP -= ret_count;
     propagate_errsv();
     ret_val = NULL;
     }
     else {
     if (gimme == G_ARRAY || ret_count > 1) {
         ret_val = PyTuple_New(ret_count);
-        for (i = 0; i < ret_count; i++)
-        PyTuple_SET_ITEM(ret_val, ret_count - 1 - i, sv2pyo(POPs));
+        for (i = ret_count; i > 0; i--) {
+            SV *value = POPs;
+            if (ret_val) {
+                PyObject *item = sv2pyo(value);
+                if (item)
+                    PyTuple_SET_ITEM(ret_val, i - 1, item);
+                else
+                    Py_CLEAR(ret_val);
+            }
+        }
     }
     else if (ret_count == 1) {
         ret_val = sv2pyo(POPs);
@@ -264,7 +334,7 @@ safecall(self, args, keywds)
 {
     char *root;
     char *op_mask;
-    int op_mask_len;
+    Py_ssize_t op_mask_len;
     char op_mask_buf[OP_MASK_BUF_SIZE];
     PyObject *realargs;
     PyObject *ret;
@@ -281,6 +351,12 @@ safecall(self, args, keywds)
     /* This code is adapted from Opcode::_safe_call_sv() */
 
     ENTER;
+    if (op_mask_len != opset_len) {
+        LEAVE;
+        ENTER_PYTHON;
+        PyErr_SetString(PyExc_ValueError, "Invalid opset: wrong size");
+        return NULL;
+    }
     opmask_addlocal(aTHX_ op_mask, op_mask_len, op_mask_buf);
 
     save_aptr(&PL_endav);
@@ -326,6 +402,7 @@ static void
 restore_unsafe_env(thread_ctx *ctx)
 {
     PerlInterpreter *my_perl = ctx->perl->my_perl;
+    PERL_UNUSED_VAR(my_perl);
 
     save_hptr(&PL_defstash);
     save_hptr(&PL_curstash);
@@ -340,7 +417,7 @@ restore_unsafe_env(thread_ctx *ctx)
 
 
 static PyObject *
-unsafe_call_perl(char *method, SV* obj, I32 gimme,
+unsafe_call_perl(const char *method, SV* obj, I32 gimme,
          PyObject *args,
          PyObject *keywds)
 {
@@ -434,7 +511,7 @@ eval(self, args)
 
     fflush(stdout);
     res_sv = eval_pv(code, FALSE);
-    errsv = SvTRUE(ERRSV);
+    errsv = SvROK(ERRSV) || SvTRUE(ERRSV);
   
     ENTER_PYTHON;
     PERL_LOCK;
@@ -487,7 +564,7 @@ require(self, args)
 
     res_sv = eval_pv(SvPVx(code, n_a), FALSE);
     SvREFCNT_dec(code);
-    errsv = SvTRUE(ERRSV);
+    errsv = SvROK(ERRSV) || SvTRUE(ERRSV);
 
     ENTER_PYTHON;
     PERL_LOCK;
@@ -647,81 +724,33 @@ get_ref(self, args, keywds)
 
 
 static PyObject *
-array(self, args, keywds)
-     PyObject *self;
-     PyObject *args;
-     PyObject *keywds;
+array(PyObject *self, PyObject *args)
 {
-    PyObject *o;
-    int n, i;
-    AV* av;
-    SV* sv;
-    PyObject *pyo;  /* return value */
+    PyObject *argument;
+    PyObject *items;
+    PyObject *result;
+    AV *av;
+    SV *reference;
     dCTXP;
 
-    ASSERT_LOCK_PYTHON;
-
-    /* Takes any sequence object and turn it into an perl array */
-    if (!PyArg_ParseTuple(args, "O:perl.array", &o))
-    return NULL;
-
-    if (!PySequence_Check(o)) {
-    PyErr_SetString(PyExc_TypeError, "perl.array() argument must be a sequence");
-    return NULL;
-    }
-
-    n = PySequence_Length(o);
-    if (n < 0)
-    return NULL;
+    if (!PyArg_ParseTuple(args, "O:perl.array", &argument))
+        return NULL;
+    items = PySequence_Tuple(argument);
+    if (!items)
+        return NULL;
 
     PERL_LOCK;
     SET_CUR_PERL;
-
     av = newAV();
-    if (n) {
-    av_extend(av, n-1);
-    i = 0;
-
-    for (i = 0;; i++) {
-        PyObject *item;
-
-        PERL_UNLOCK;
-        item = PySequence_GetItem(o, i);
-        PERL_LOCK;
-
-        if (item) {
-        SV* item_sv = pyo2sv(item);
-        if (!av_store(av, i, item_sv)) {
-            SvREFCNT_dec(item_sv);
-            SvREFCNT_dec(av);
-            PERL_UNLOCK;
-            PyErr_SetString(PyExc_RuntimeError, "av_store failed");
-            ASSERT_LOCK_PYTHON;
-            return NULL;
-        }
-        }
-        else {
-        if (PyErr_ExceptionMatches(PyExc_IndexError)) {
-            PyErr_Clear();
-            break;
-        }
-        /* Something else bad happened */
-        SvREFCNT_dec(av);
-        PERL_UNLOCK;
-        ASSERT_LOCK_PYTHON;
-        return NULL;
-        }
-    }
-    }
-
-    sv = newRV_inc((SV*)av);
-    pyo = PySVRV_New(sv);
-    SvREFCNT_dec(sv);  /* since PySVRV_New incremented it */
-
-    PERL_UNLOCK;
-
-    ASSERT_LOCK_PYTHON;
-    return pyo;
+    for (Py_ssize_t i = 0; i < PyTuple_GET_SIZE(items); i++)
+        av_push(av, pyo2sv(PyTuple_GET_ITEM(items, i)));
+    reference = newRV_noinc((SV *)av);
+    result = PySVRV_New(reference);
+    PYTHON_UNLOCK;
+    SvREFCNT_dec(reference);
+    ENTER_PYTHON;
+    Py_DECREF(items);
+    return result;
 }
 
 static PyMethodDef PerlMethods[] = {
@@ -775,48 +804,46 @@ PyInit_perl()
 
 #endif
 {
-    PyObject *m, *d;
+    PyObject *m;
+#ifndef USE_ITHREADS
 #ifndef MULTI_PERL
-    char *embedding[] = { "", "-mPython::Object", "-e", "$| = 1;" };
-#if !defined(USE_ITHREADS)
     PerlInterpreter *main_perl;
 #endif
+#endif
 
-    main_perl = perl_alloc();
-    perl_construct(main_perl);
-    perl_parse(main_perl, xs_init, 4, embedding, NULL);
-    perl_run(main_perl);
-
-    fake_inittry();
-#else
-    thrd_ctx_init();
-#endif /* MULTI_PERL */
-
+    if (PyType_Ready(&SVRVtype) < 0)
+        return NULL;
+#ifndef BOOT_FROM_PERL
+    if (initialize_perl_runtime() < 0)
+        return NULL;
+#endif
 #ifdef DO_THREAD
     lang_lock_init();
 #endif
-
-    /* XXX what need to be done if this stuff is used to embed python
-     * in perl?  Should we also destruct my_perl?  A good idea if
-     * python itself was embedded before we imported perl.
-     */
-
-#if PY_MAJOR_VERSION >= 3
-    m = PyModule_Create(&ModuleDef);
-#else
-    m = Py_InitModule("perl", PerlMethods);
-#endif
-
-    d = PyModule_GetDict(m);
-    PerlError = PyErr_NewException("perl.PerlError", NULL, NULL);
-    PyDict_SetItemString(d, "PerlError", PerlError);
 #ifdef MULTI_PERL
-    PyDict_SetItemString(d, "MULTI_PERL", PyLong_FromLong(1));
-#else
-    PyDict_SetItemString(d, "MULTI_PERL", PyLong_FromLong(0));
+    thrd_ctx_init();
+#elif !defined(BOOT_FROM_PERL)
+    main_perl = create_perl();
+    if (!main_perl)
+        return NULL;
+#elif defined(USE_ITHREADS)
+    main_perl = PERL_GET_CONTEXT;
 #endif
 
-#if PY_MAJOR_VERSION >= 3
-    return m;
+    m = PyModule_Create(&ModuleDef);
+    if (!m)
+        return NULL;
+    PerlError = PyErr_NewException("perl.PerlError", NULL, NULL);
+    if (!PerlError || PyModule_AddObjectRef(m, "PerlError", PerlError) < 0 ||
+#ifdef MULTI_PERL
+        PyModule_AddIntConstant(m, "MULTI_PERL", 1) < 0
+#else
+        PyModule_AddIntConstant(m, "MULTI_PERL", 0) < 0
 #endif
+       ) {
+        Py_CLEAR(PerlError);
+        Py_DECREF(m);
+        return NULL;
+    }
+    return m;
 }

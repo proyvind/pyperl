@@ -28,7 +28,7 @@ sub compile {
 
 sub foo { 42; }
 
-*Safe1::_compile = \&compile;
+*Safe1::_compile = \\&compile;
 """)
 
 mask = perl.call("Opcode::opset", "bless", "add")

@@ -60,9 +60,9 @@ and password follows.
 class connection:
     def __init__(self, dsn, user=None, password=None):
         global perl
-        if not perl:
+        if perl is None:
             import perl
-            perl.require("DBI")
+        perl.require("DBI")
 
         conf = perl.get_ref("%")
         conf["RaiseError"] = 0
@@ -117,10 +117,9 @@ class cursor:
         for p in parameters:
             self.sth.execute(*p)
         self._get_types()
-        return rowcount
 
     def _get_types(self):
-        self.types = [TYPES.get(s, (s, str)) for s in tuple(self.sth["TYPE"])]
+        self.types = [TYPES.get(s, (s, str)) for s in (self.sth["TYPE"] or ())]
 
     def __getattr__(self, attr):
         if attr == "rowcount":
@@ -145,11 +144,12 @@ class cursor:
         if not row:
             return None
         for i in range(len(self.types)):
-            row[i] = self.types[i][1](row[i])
+            if row[i] is not None:
+                row[i] = self.types[i][1](row[i])
         return row
 
     def fetchmany(self, size=None):
-        if not size:
+        if size is None:
             size = self.arraysize
         res = []
         while size >= 1:
@@ -207,7 +207,7 @@ def TimestampFromTicks(ticks):
 Binary = str
 
 def toNum(s):
-    float(s)
+    return float(s)
 
 TYPES = {
       1: ("CHAR", str),
@@ -235,16 +235,14 @@ TYPES = {
 }
 
 class TYPE:
-    def __init__(self,*values):
-	self.values = values
+    def __init__(self, *values):
+        self.values = values
 
-    def __cmp__(self,other):
-	if other in self.values:
-	    return 0
-	if other < self.values:
-	    return 1
-	else:
-	    return -1
+    def __eq__(self, other):
+        if isinstance(other, TYPE):
+            return self.values == other.values
+        return other in self.values
+
 
 STRING   = TYPE("CHAR", "VARCHAR", "LONGVARCHAR")
 BINARY   = TYPE("BINARY", "VARBINARY", "LONGVARBINARY")
@@ -285,12 +283,10 @@ ROWID    = TYPE()
 
 
 # Exceptions
-import exceptions
-
-class Error(exceptions.Exception):
+class Error(Exception):
     pass
 
-class Warning(exceptions.Exception):
+class Warning(Exception):
     pass
 
 class InterfaceError(Error):
@@ -316,19 +312,3 @@ class DataError(DatabaseError):
 
 class NotSupportedError(DatabaseError):
     pass
-
-if "zip" not in __builtins__:
-    def zip(*args):
-        # for 1.5.2 which does not provide zip as a builtin
-        i = 0
-        res = []
-        try:
-            while 1:
-                e = []
-                for a in args:
-                    e.append(a[i])
-                res.append(tuple(e))
-                i = i + 1
-        except IndexError:
-            pass
-        return tuple(res)

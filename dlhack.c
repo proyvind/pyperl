@@ -1,68 +1,46 @@
+/* Perl's dynamically loaded XS modules need the bridge's symbols globally. */
+#define _GNU_SOURCE
 #include <Python.h>
 #include <dlfcn.h>
-#include "pycompat.h"
 
-/* This is a fake perl module that will look for the real thing ('perl2.so')
- * in sys.path and then load this one with the RTLD_GLOBAL set in order to
- * make the symbols available for extension modules that perl might load.
- */
-
-extern PyMODINIT_FUNC
-#if PY_MAJOR_VERSION < 3
-initperl()
-#else
-PyInit_perl()
+#ifndef EXT_SUFFIX
+#define EXT_SUFFIX ".so"
 #endif
+
+PyMODINIT_FUNC
+PyInit_perl(void)
 {
-    void* handle;
-    int i, npath;
-    size_t len;
-    char buf[1024];
-    struct stat sb;
+    Dl_info location;
+    const char *basename;
+    size_t directory_length;
+    char *path;
+    void *handle;
+    PyObject *(*initialize)(void);
 
-    PyObject *path = PySys_GetObject("path");
-    if (path == NULL || !PyList_Check(path)) {
-	PyErr_SetString(PyExc_ImportError,
-			"sys.path must be a list of directory names");
-	return
-#if PY_MAJOR_VERSION >= 3
-	NULL
-#endif
-	;
+    if (!dladdr((void *)PyInit_perl, &location)) {
+        PyErr_SetString(PyExc_ImportError, "Cannot locate the PyPerl extension");
+        return NULL;
     }
+    basename = strrchr(location.dli_fname, '/');
+    directory_length = basename ? (size_t)(basename + 1 - location.dli_fname) : 0;
+    path = PyMem_Malloc(directory_length + sizeof("perl2" EXT_SUFFIX));
+    if (!path)
+        return PyErr_NoMemory();
+    memcpy(path, location.dli_fname, directory_length);
+    memcpy(path + directory_length, "perl2" EXT_SUFFIX, sizeof("perl2" EXT_SUFFIX));
 
-    npath = PyList_Size(path);
-    for (i = 0; i < npath; i++) {
-	PyObject *v = PyList_GetItem(path, i);
-	if (!PyUnicode_Check(v))
-	    continue;
-	len = PyUnicode_GetLength(v);
-	if (len + 10 >= sizeof(buf))
-	    continue; /* Too long */
-	strcpy(buf, PyUnicode_AsUTF8(v));
-	if (buf[0] != '/')
-	    continue; /* Not absolute */
-	if (strlen(buf) != len)
-	    continue; /* v contains '\0' */
-
-	strcpy(buf+len, "/perl2" EXT_SUFFIX);
-
-	if (!stat(buf, &sb) && (handle = dlopen(buf, RTLD_NOW | RTLD_GLOBAL)))
-		break;
+    handle = dlopen(path, RTLD_NOW | RTLD_GLOBAL);
+    PyMem_Free(path);
+    if (!handle) {
+        PyErr_SetString(PyExc_ImportError, dlerror());
+        return NULL;
     }
-
-    if (handle) {
-	PyMODINIT_FUNC (*f)() = dlsym(handle, "PyInit_perl2");
-
-	if (f)
-	    return f();
-	else
-	    PyErr_SetString(PyExc_ImportError, "PyInit_perl2 entry point not found");
+    initialize = (PyObject *(*)(void))dlsym(handle, "PyInit_perl2");
+    if (!initialize) {
+        PyErr_SetString(PyExc_ImportError, dlerror());
+        dlclose(handle);
+        return NULL;
     }
-    else
-	PyErr_SetString(PyExc_ImportError, dlerror());
-
-#if PY_MAJOR_VERSION >= 3
-    return NULL;
-#endif
+    /* Keep the bridge loaded for the lifetime of the process. */
+    return initialize();
 }
