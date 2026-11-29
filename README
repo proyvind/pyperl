@@ -36,7 +36,10 @@ ValueError. Run the test commands again after switching modes.
 The Python API is documented in perlmodule.pod. See
 Python-Object/Object.pm and Python-Object/lib/Python.pm for the Perl
 side of the bridge. The dbi and dbi2 adapters additionally require
-Perl's DBI and a driver for the chosen database.
+Perl's DBI and a driver for the chosen database. With DBI and
+DBD::SQLite installed, python dbi-test.py runs the adapter integration
+tests against an in-memory database. The unittest suite also runs these
+tests when both Perl modules are available.
 
 --------------------------------------------------------------------
 (C) 2000-2001 ActiveState.

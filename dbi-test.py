@@ -1,42 +1,7 @@
-#!/usr/bin/env python
+#!/usr/bin/env python3
+"""Run the Perl DBI integration tests against an in-memory SQLite database."""
 
-import dbi
+import unittest
 
-for d in dbi.available_drivers():
-        print(d);
-        try:
-                for s in dbi.data_sources(d):
-                        print("  ", s)
-        except:
-                pass
-print("----")
-
-#$dbh = DBI->connect("DBI:mysql:database=test", "snake", "",
-#                    {
-#                      RaiseError => 1,
-#                      PrintError => 0,
-#                      AutoCommit => 1,
-#                    }) || die;
-
-
-dbh = dbi.connect("DBI:mysql:database=test", "snake",
-                  RaiseError = 1,
-                  PrintError = 0,
-                  AutoCommit = 1,
-                 )
-
-try:
-    dbh["AutoCommit"] = 0
-except:
-    print("Can't turn off AutoCommit")
-
-sth = dbh.prepare("select * from img limit 5")
-rows = sth.execute()
-print(rows)
-
-while 1:
-        row = sth.fetchrow_tuple()
-        if not row: break
-        print(row)
-
-dbh.disconnect()
+if __name__ == "__main__":
+    unittest.main(module="tests.test_dbi_adapters")
