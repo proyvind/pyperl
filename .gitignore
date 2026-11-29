@@ -1,0 +1,15 @@
+__pycache__/
+*.egg-info/
+*.so
+/build/
+/dist/
+/perlxsi.c
+/_pyperl/
+/Python-Object/MYMETA.*
+/Python-Object/Makefile*
+!/Python-Object/Makefile.PL
+/Python-Object/Object.bs
+/Python-Object/Object.c
+/Python-Object/Object.o
+/Python-Object/blib/
+/Python-Object/pm_to_blib

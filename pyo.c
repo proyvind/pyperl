@@ -39,7 +39,7 @@ newPerlPyObject_noinc(PyObject *pyo)
     rv = newSV(0);
 
     sv = newSVrv(rv, "Python::Object");
-    sv_setiv(sv, (IV)pyo);
+    sv_setiv(sv, PTR2IV(pyo));
     sv_magic(sv, 0, '~', 0, 0);
     mg = mg_find(sv, '~');
     if (!mg) {
@@ -47,7 +47,6 @@ newPerlPyObject_noinc(PyObject *pyo)
 	croak("Can't assign magic to Python::Object");
     }
     mg->mg_virtual = &vtbl_free_pyo;
-    SvREADONLY(sv);
 #ifdef REF_TRACE
     printf("Bind pyo %p\n", pyo);
 #endif

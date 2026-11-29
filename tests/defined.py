@@ -24,11 +24,5 @@ class TestPyPerlDefined(unittest.TestCase):
 
         self.assertTrue(perl.defined("$Foo::bar"))
 
-def test_main():
-    from test import test_support
-    test_support.run_unittest(TestPyPerlDefined)
-
 if __name__ == "__main__":
-    test_main()
-
-# vim:ts=4:sw=4:et
+    unittest.main()

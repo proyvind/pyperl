@@ -1,3 +1,4 @@
+#define PY_SSIZE_T_CLEAN
 /* Copyright 2000-2001 ActiveState
  */
 
@@ -63,6 +64,7 @@ croak_on_py_exception()
 
     ENTER_PYTHON;
     PyErr_Fetch(&py_err->type, &py_err->value, &py_err->traceback);
+    PyErr_NormalizeException(&py_err->type, &py_err->value, &py_err->traceback);
 
     ENTER_PERL;
     if (py_err->type) {
@@ -640,18 +642,22 @@ PyObject_CallObject(o, ...)
    CODE:
      ASSERT_LOCK_PERL;
      ENTER_PYTHON;
-     if (!PyCallable_Check(o)) {
-        ENTER_PERL;
-        croak("Can't call a non-callable object");
-     }
-
      if (items > 1) {
          PERL_LOCK;
          args = PyTuple_New(items - 1);
-         for (i = 1; i < items; i++) {
-             PyTuple_SetItem(args, i-1, sv2pyo(ST(i)));
+         if (args) {
+             for (i = 1; i < items; i++) {
+                 PyObject *item = sv2pyo(ST(i));
+                 if (!item)
+                     break;
+                 PyTuple_SET_ITEM(args, i - 1, item);
+             }
          }
          PERL_UNLOCK;
+         if (!args || i != items) {
+             Py_XDECREF(args);
+             croak_on_py_exception();
+         }
      }
      RETVAL = PyObject_CallObject(o, args);
      Py_XDECREF(args);
@@ -708,26 +714,23 @@ PyEval_CallObjectWithKeywords(o,...)
                         goto done;
 
                     ENTER_PERL;
-                    for (i = 0; i < items; i++) {
-                        SV** svp;
-                        ASSERT_LOCK_PERL;
-                        svp = av_fetch(av, i, 0);
-                        if (svp) {
-                            PyObject *item;
-
-                            PYTHON_LOCK;
-                            item = sv2pyo(*svp);
-
-                            PERL_UNLOCK;
-                            PyTuple_SetItem(t1, i, item);
-
-                            ENTER_PERL;
-                        }
+                    for (i = 0; i < alen; i++) {
+                        SV **svp = av_fetch(av, i, 0);
+                        PyObject *item;
+                        PYTHON_LOCK;
+                        item = svp ? sv2pyo(*svp) : Py_NewRef(Py_None);
+                        PERL_UNLOCK;
+                        if (!item)
+                            goto done;
+                        PyTuple_SET_ITEM(t1, i, item);
+                        ENTER_PERL;
                     }
                     alist = t1;
                 }
                 else if (SvOK(sv)) {  /* not an array */
-                    croak("2nd argument must be an array reference");
+                    ENTER_PYTHON;
+                    PyErr_SetString(PyExc_TypeError, "2nd argument must be an array reference");
+                    goto done;
                 }
             }
         }
@@ -736,7 +739,9 @@ PyEval_CallObjectWithKeywords(o,...)
             kwdict = PerlPyObject_pyo_or_null(ST(2));
             if (kwdict) {
                 ENTER_PYTHON;
-                if (!PyDict_Check(alist)) { 
+                if (!PyDict_Check(kwdict)) {
+                    PyErr_SetString(PyExc_TypeError, "3rd argument must be a dictionary");
+                    goto done;
                 }
                 ENTER_PERL;
             }
@@ -757,24 +762,19 @@ PyEval_CallObjectWithKeywords(o,...)
                         PyObject *key;
                         PyObject *val;
 
-                        I32 klen;
-                        char *kstr;
-                        SV* val_sv;
+                        SV *key_sv = hv_iterkeysv(entry);
+                        SV *val_sv = hv_iterval(hv, entry);
+                        int status;
 
-                        ASSERT_LOCK_PERL;
-                        kstr = hv_iterkey(entry, &klen);
-                        val_sv = hv_iterval(hv, entry);
-
-                        ENTER_PYTHON;
-                        key = PyUnicode_FromStringAndSize(kstr, klen);
-                        if (key == NULL)
-                            goto done;
-
-                        PERL_LOCK;
-                        val = sv2pyo(val_sv);
+                        PYTHON_LOCK;
+                        key = sv2pyo(key_sv);
+                        val = key ? sv2pyo(val_sv) : NULL;
                         PERL_UNLOCK;
 
-                        if (PyDict_SetItem(t2, key, val) == -1)
+                        status = val ? PyDict_SetItem(t2, key, val) : -1;
+                        Py_XDECREF(key);
+                        Py_XDECREF(val);
+                        if (status < 0)
                             goto done;
                         ENTER_PERL;
                     }
@@ -789,7 +789,10 @@ PyEval_CallObjectWithKeywords(o,...)
         }
 
         ENTER_PYTHON;
-        RETVAL = PyEval_CallObjectWithKeywords(o, alist, kwdict);
+        if (!alist)
+            alist = t1 = PyTuple_New(0);
+        if (alist)
+            RETVAL = PyObject_Call(o, alist, kwdict);
         done:
             Py_XDECREF(t1);
             Py_XDECREF(t2);
@@ -1049,10 +1052,8 @@ Exception(...)
     case 21: e = PyExc_SystemError; break;
     case 22: e = PyExc_SystemExit; break;
     case 23: e = PyExc_TypeError; break;
-#if PY_MAJOR_VERSION >= 1 && PY_MINOR_VERSION >= 6
     case 24: e = PyExc_UnboundLocalError; break;
     case 25: e = PyExc_UnicodeError; break;
-#endif
     case 26: e = PyExc_ValueError; break;
     case 27: e = PyExc_ZeroDivisionError; break;
     default: croak("Bad exception selector (%d)", (int)ix); break;
@@ -1066,8 +1067,10 @@ Exception(...)
              else {
         arg = PerlPyObject_pyo_or_null(argsv);
              }
-            /* XXX should actually do a ISA test here */
-        RETVAL = boolSV(arg == e);
+        ENTER_PYTHON;
+        int matches = arg && PyErr_GivenExceptionMatches(arg, e);
+        ENTER_PERL;
+        RETVAL = boolSV(matches);
     }
     else {
         PYTHON_LOCK;

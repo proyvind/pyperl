@@ -6,5 +6,4 @@ include Changes
 include README
 include TODO
 include opts.pl
-include try_perlapi.pl
 recursive-include Python-Object *

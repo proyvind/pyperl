@@ -4,7 +4,7 @@
 /* #define NO_PERL_LOCK */
 /* #define LOCK_DEBUG */
 
-#if !defined(NO_PERL_LOCK) && defined(WITH_THREAD)
+#if !defined(NO_PERL_LOCK) && (defined(WITH_THREAD) || PY_MAJOR_VERSION >= 3)
  #define DO_THREAD /* a simpler macro to test for in files that include this */
 #endif
 
