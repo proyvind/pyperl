@@ -694,17 +694,17 @@ array(PyObject *self, PyObject *args)
 }
 
 static PyMethodDef PerlMethods[] = {
-    { "call",        call,        METH_VARARGS|METH_KEYWORDS},
-    { "call_tuple",  call_tuple,  METH_VARARGS|METH_KEYWORDS},
-    { "callm",       callm,       METH_VARARGS|METH_KEYWORDS},
-    { "callm_tuple", callm_tuple, METH_VARARGS|METH_KEYWORDS},
+    { "call",        (PyCFunction)(void (*)(void))call,        METH_VARARGS|METH_KEYWORDS},
+    { "call_tuple",  (PyCFunction)(void (*)(void))call_tuple,  METH_VARARGS|METH_KEYWORDS},
+    { "callm",       (PyCFunction)(void (*)(void))callm,       METH_VARARGS|METH_KEYWORDS},
+    { "callm_tuple", (PyCFunction)(void (*)(void))callm_tuple, METH_VARARGS|METH_KEYWORDS},
 #ifdef MULTI_PERL
-    { "safecall",    safecall,    METH_VARARGS|METH_KEYWORDS},
+    { "safecall",    (PyCFunction)(void (*)(void))safecall,    METH_VARARGS|METH_KEYWORDS},
 #endif
     { "eval",        eval,        METH_VARARGS},
     { "require",     require,     METH_VARARGS},
     { "defined",     defined,     METH_VARARGS},
-    { "get_ref",     get_ref,     METH_VARARGS|METH_KEYWORDS},
+    { "get_ref",     (PyCFunction)(void (*)(void))get_ref,     METH_VARARGS|METH_KEYWORDS},
     { "array",       array,       METH_VARARGS},
     { NULL, NULL } /* Sentinel */
 };
