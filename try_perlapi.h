@@ -2,8 +2,17 @@
 #define PYPERL_TRY_PERLAPI_H
 
 SSize_t try_array_len(AV *av);
-SV **try_av_fetch(AV *av, SSize_t index, I32 lvalue);
-int try_SvGETMAGIC(SV *sv);
-int try_SvSETMAGIC(SV *sv);
+int try_array_fetch(AV *av, SSize_t index, SV **item);
+int try_array_store(AV *av, SSize_t index, SV *value);
+int try_array_splice(AV *av, SSize_t start, SSize_t removed, AV *replacement);
+int try_hash_entries(HV *hv, bool values, AV **items);
+SSize_t try_hash_len(HV *hv);
+int try_hash_fetch(HV *hv, SV *key, SV **item);
+int try_hash_store(HV *hv, SV *key, SV *value);
+int try_hash_exists(HV *hv, SV *key);
+int try_hash_delete(HV *hv, SV *key);
+int try_hash_clear(HV *hv);
+int try_scalar_fetch(SV *value, SV **item);
+int try_scalar_store(SV *target, SV *value);
 
 #endif

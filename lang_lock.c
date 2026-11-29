@@ -1,85 +1,90 @@
-/* Copyright 2000-2001 ActiveState
- */
-
-#include <EXTERN.h>
-#include <perl.h>
+/* Copyright 2000-2001 ActiveState */
 #include <Python.h>
+#include <pythread.h>
 
 #include "lang_lock.h"
 
-#ifdef DO_THREAD
+#ifndef MULTI_PERL
 
-#ifdef MULTI_PERL
-perl_key last_py_tstate;
-
-void
-lang_lock_init()
-{
-#ifdef WIN32
-    if ((last_py_tstate = TlsAlloc()) == TLS_OUT_OF_INDEXES) {
+#ifdef _MSC_VER
+#define THREAD_LOCAL __declspec(thread)
 #else
-    /* This is pthread specific code.  This need to be fixed. */
-    if (pthread_key_create(&last_py_tstate, 0)) {
+#define THREAD_LOCAL _Thread_local
 #endif
-	Py_FatalError("Can't create TSD key for py_tstate");
+
+static PyThread_type_lock interpreter_lock;
+static THREAD_LOCAL unsigned int lock_depth;
+static THREAD_LOCAL PyThreadState *python_state;
+
+void
+lang_lock_init(void)
+{
+    interpreter_lock = PyThread_allocate_lock();
+    if (!interpreter_lock)
+        Py_FatalError("Cannot allocate the Perl interpreter lock");
+}
+
+void
+pyperl_perl_lock(void)
+{
+    if (!lock_depth && !PyThread_acquire_lock(interpreter_lock, NOWAIT_LOCK)) {
+        Py_BEGIN_ALLOW_THREADS
+        PyThread_acquire_lock(interpreter_lock, WAIT_LOCK);
+        Py_END_ALLOW_THREADS
     }
+    lock_depth++;
 }
-
-#else /* MULTI_PERL */
-PyThread_type_lock perl_lock = 0;
-PyThreadState *last_py_tstate = NULL;
 
 void
-lang_lock_init()
+pyperl_perl_pin(void)
 {
-    perl_lock = PyThread_allocate_lock();
+    assert(lock_depth);
+    lock_depth++;
 }
 
-#ifdef LOCK_DEBUG
-int
-perl_lock_held()
+void
+pyperl_perl_unlock(void)
 {
-    /* XXX should actually test if lock is already held by the
-     * current thread....  This code does not do that!
-     */
-    if (!PyThread_acquire_lock(perl_lock, 0))
-	return 1;
-    PyThread_release_lock(perl_lock);
-    return 0;
+    assert(lock_depth);
+    if (--lock_depth == 0)
+        PyThread_release_lock(interpreter_lock);
 }
-#endif /* LOCK_DEBUG */
-#endif /* MULTI_PERL */
 
+void
+pyperl_python_lock(void)
+{
+    PyThreadState *state = python_state;
+    python_state = NULL;
+    PyEval_RestoreThread(state);
+}
 
-#else /* DO_THREAD */
+void
+pyperl_python_unlock(void)
+{
+    assert(!python_state);
+    python_state = PyEval_SaveThread();
+}
 
-#ifdef MULTI_PERL
-  #error "Can't build with MULTI_PERL without threading support"
+void
+pyperl_enter_perl(void)
+{
+    pyperl_python_unlock();
+    if (!lock_depth++)
+        PyThread_acquire_lock(interpreter_lock, WAIT_LOCK);
+}
+
+void
+pyperl_enter_python(void)
+{
+    pyperl_perl_unlock();
+    pyperl_python_lock();
+}
+
+#else
+
+void
+lang_lock_init(void)
+{
+}
+
 #endif
-
-#ifdef LOCK_DEBUG
-  /* This assumes that we embed perl in python
-     (and not the other way around)
-   */
-  int perl_lock_held = 0;
-  int python_lock_held = 1;
-#endif /* LOCK_DEBUG */
-#endif /* DO_THREAD */
-
-
-#ifdef LOCK_DEBUG
-void
-Lock_Fatal_Error(const char* msg, const char* file, int line)
-{
-    char buf[1024];
-    sprintf(buf, "%s at %s line %d", msg, file, line);
-    Py_FatalError(buf);
-}
-#endif /* LOCK_DEBUG */
-
-
-
-
-
-
-

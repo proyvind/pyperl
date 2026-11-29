@@ -69,7 +69,7 @@ class PerlClass:
     def __getattr__(self, name):
         if name[:2] == '__':
             if name[-2:] != '__' and name != '__':
-                return PerlClass(self.name, ctor=name[2:])
+                return PerlClass(self.name, module=self.module, ctor=name[2:])
             raise AttributeError(name)
         if self.name:
             name = self.name + "::" + name
@@ -113,28 +113,8 @@ class PerlModule:
 Perl = PerlClass()
 
 
-# Loading of perl modules
-
-INC = {}
-
-try:
-    from _thread import get_ident
-except ImportError:
-    def get_ident():
-        return 1
-
-def perl_require(mod):
-    # Some caching since the real 'perl.require' is a bit
-    # heavy.
-    id = get_ident()
-    global INC
-    try:
-        return INC[id][mod]
-    except KeyError:
-        pass
-    
+def perl_require(module):
     import perl
-    if id not in INC:
-        INC[id] = {}
-    INC[id][mod] = perl.require(mod)
-    return INC[id][mod]
+
+    # Perl's %INC follows the lifetime of the active interpreter.
+    return perl.require(module)

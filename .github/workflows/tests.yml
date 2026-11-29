@@ -1,0 +1,38 @@
+name: Tests
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ['3.10', '3.12', '3.14']
+        multi-perl: ['0', '1']
+    env:
+      PYPERL_MULTI_PERL: ${{ matrix.multi-perl }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - run: sudo apt-get update && sudo apt-get install -y libperl-dev
+      - run: python -m pip install setuptools wheel
+      - run: python setup.py build_ext --inplace
+      - run: python -X faulthandler -m unittest discover -v
+      - run: PYTHONPATH="$PWD" PYTHONUNBUFFERED=1 prove --exec "python -X faulthandler" t/*.py
+      - run: python -m pip wheel --no-build-isolation --no-deps --wheel-dir /tmp/pyperl-wheel .
+      - run: |
+          python -m pip install --no-deps /tmp/pyperl-wheel/*.whl
+          cd /tmp
+          python - <<'PY'
+          import os
+          import perl
+
+          assert perl.MULTI_PERL == int(os.environ["PYPERL_MULTI_PERL"])
+          assert perl.eval("6 * 7") == 42
+          assert perl.eval("sub { Python::funcall($_[0]) }")(lambda: 42) == 42
+          PY

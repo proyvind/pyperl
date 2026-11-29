@@ -1,6 +1,6 @@
 import perl
 if perl.MULTI_PERL:
-	print("1..0")
+	print("1..0 # SKIP requires a shared Perl interpreter")
 	raise SystemExit
 
 
