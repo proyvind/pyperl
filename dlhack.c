@@ -1,5 +1,7 @@
 /* Perl's dynamically loaded XS modules need the bridge's symbols globally. */
-#define _GNU_SOURCE
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE 1
+#endif
 #include <Python.h>
 #include <dlfcn.h>
 

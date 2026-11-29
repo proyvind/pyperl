@@ -19,12 +19,13 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python }}
-      - run: sudo apt-get update && sudo apt-get install -y libperl-dev
+      - run: sudo apt-get update && sudo apt-get install -y libperl-dev libdbi-perl libdbd-sqlite3-perl
       - run: python -m pip install setuptools wheel
       - run: python setup.py build_ext --inplace
       - run: python -X faulthandler -m unittest discover -v
       - run: PYTHONPATH="$PWD" PYTHONUNBUFFERED=1 prove --exec "python -X faulthandler" t/*.py
-      - run: python -m pip wheel --no-build-isolation --no-deps --wheel-dir /tmp/pyperl-wheel .
+      - run: python setup.py sdist --formats=gztar
+      - run: python -m pip wheel --no-build-isolation --no-deps --wheel-dir /tmp/pyperl-wheel dist/*.tar.gz
       - run: |
           python -m pip install --no-deps /tmp/pyperl-wheel/*.whl
           cd /tmp

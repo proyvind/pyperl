@@ -73,7 +73,11 @@ if use_dlopen:
 class BuildExt(build_ext):
     def run(self):
         mode = "multi" if MULTI_PERL else "shared"
-        self.build_temp = str(Path(self.build_temp) / mode)
+        temporary = Path(self.build_temp)
+        stamp = temporary / "pyperl-mode"
+        if not stamp.is_file() or stamp.read_text() != mode:
+            self.force = True
+        self.build_temp = str(temporary / mode)
         work = Path(self.build_temp).resolve() / "xs"
         xs_build = work / "Python-Object"
         xs_build.mkdir(parents=True, exist_ok=True)
@@ -114,6 +118,7 @@ class BuildExt(build_ext):
                 shutil.rmtree(local)
             shutil.copytree(destination, local)
             shutil.copy2(ROOT / "_pyperl_bootstrap.py", Path(self.build_lib))
+        stamp.write_text(mode)
 
     def get_outputs(self):
         bundled = (Path(self.build_lib) / "_pyperl").rglob("*")

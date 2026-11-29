@@ -11,8 +11,7 @@
 
 """Expose Perl's DBI though the Python DB API v2 interface.
 
-This module give access to Perl's DBI through with an interface that
-conforms to the DB API:
+This module exposes Perl DBI through a Python DB-API style interface:
 
     http://www.python.org/topics/database/DatabaseAPI-2.0.html
 
@@ -29,14 +28,14 @@ Example:
     c = d.cursor()
 
     c.execute("select * from foo")
-    print "Rowcount =", c.rowcount
+    print("Rowcount =", c.rowcount)
 
-    print c.description
+    print(c.description)
     while 1:
         row = c.fetchone()
         if not row:
            break
-        print row
+        print(row)
 
     c.close()
 
@@ -47,127 +46,165 @@ apilevel = "2.0"  # target, but not really there yet
 threadsafety = 0
 paramstyle="qmark"
 
-perl = None
+import perl
 
-def connect(*arg):
-    """Connect to the database
 
-The first parameter is the DBI source string.  Then optional username
-and password follows.
-"""
-    return connection(*arg)
+def connect(dsn, user=None, password=None):
+    """Connect to a Perl DBI data source."""
+    return connection(dsn, user, password)
+
 
 class connection:
     def __init__(self, dsn, user=None, password=None):
-        global perl
-        if perl is None:
-            import perl
+        self.dbh = None
         perl.require("DBI")
 
-        conf = perl.get_ref("%")
-        conf["RaiseError"] = 0
-        conf["PrintError"] = 0
-        conf["AutoCommit"] = 1
-
-        self.dbh = perl.callm("connect", "DBI", dsn, user, password, conf)
-        if self.dbh is None:
+        config = perl.get_ref("%")
+        config.update({"RaiseError": 0, "PrintError": 0, "AutoCommit": 1})
+        handle = perl.callm("connect", "DBI", dsn, user, password, config)
+        if handle is None:
             raise OperationalError(perl.eval("$DBI::errstr"))
 
-        self.dbh["RaiseError"] = 1
-        
+        handle["RaiseError"] = 1
         try:
-            self.dbh["AutoCommit"] = 0
-            self.autocommit = 0
-        except:
-            self.autocommit = 1
-            
+            handle["AutoCommit"] = 0
+        except perl.PerlError:
+            pass
+        self.autocommit = bool(handle["AutoCommit"])
+        self.dbh = handle
+
+    def _handle(self):
+        if self.dbh is None:
+            raise InterfaceError("connection is closed")
+        return self.dbh
 
     def commit(self):
-        self.dbh.commit()
+        self._handle().commit()
 
     def rollback(self):
-        self.dbh.rollback()
+        self._handle().rollback()
 
     def cursor(self):
-        return cursor(self.dbh)
+        return cursor(self._handle())
 
     def close(self):
-        self.dbh.disconnect()
+        handle = self.dbh
+        if handle is None:
+            return
         self.dbh = None
+        try:
+            if not self.autocommit:
+                handle.rollback()
+        finally:
+            handle.disconnect()
 
     def __del__(self):
         try:
-            # XXX should we??
-            self.dbh.disconnect()
-        except:
+            self.close()
+        except Exception:
+            # Explicit close() reports errors to its caller.
             pass
+
 
 class cursor:
     def __init__(self, dbh):
         self.dbh = dbh
+        self.sth = None
         self.arraysize = 1
+        self.description = None
+        self.types = ()
+        self._batch_rows = None
 
-    def execute(self, operation, *param):
+    def _statement(self):
+        if self.dbh is None:
+            raise InterfaceError("cursor is closed")
+        if self.sth is None:
+            raise ProgrammingError("no statement has been executed")
+        return self.sth
+
+    def _prepare(self, operation):
+        if self.dbh is None:
+            raise InterfaceError("cursor is closed")
+        if self.sth is not None:
+            self.sth.finish()
+        self.sth = None
+        self.description = None
+        self._batch_rows = None
+        self.types = ()
         self.sth = self.dbh.prepare(operation)
-        self.sth.execute(*param)
-        self._get_types()
+
+    def execute(self, operation, *parameters):
+        if len(parameters) == 1 and isinstance(parameters[0], (tuple, list)):
+            parameters = parameters[0]
+        try:
+            self._prepare(operation)
+            self.sth.execute(*parameters)
+            self._read_description()
+        except perl.PerlError as error:
+            raise DatabaseError(str(error)) from error
 
     def executemany(self, operation, parameters):
-        self.sth = self.dbh.prepare(operation)
-        for p in parameters:
-            self.sth.execute(*p)
-        self._get_types()
+        try:
+            self._prepare(operation)
+            total = 0
+            for row in parameters:
+                self.sth.execute(*row)
+                count = int(self.sth.rows())
+                total = -1 if total < 0 or count < 0 else total + count
+            self._batch_rows = total
+            self._read_description()
+        except perl.PerlError as error:
+            raise DatabaseError(str(error)) from error
 
-    def _get_types(self):
-        self.types = [TYPES.get(s, (s, str)) for s in (self.sth["TYPE"] or ())]
+    @property
+    def rowcount(self):
+        if self._batch_rows is not None:
+            return self._batch_rows
+        return -1 if self.sth is None else int(self.sth.rows())
 
-    def __getattr__(self, attr):
-        if attr == "rowcount":
-            return self.sth.rows()
-        elif attr == "description":
-            return self._description()
-        else:
-            raise AttributeError(attr)
-        
-    def _description(self):
-        name = tuple(self.sth["NAME"])
-        dsize = (0,) * len(name) # DBI does have this info
-        isize = dsize
-        types = [s[0] for s in self.types]
-        prec = tuple(self.sth["PRECISION"])
-        scale = tuple(self.sth["SCALE"])
-        null = tuple(self.sth["NULLABLE"])
-        return list(zip(name, dsize, isize, types, prec, scale, null))
+    def _read_description(self):
+        names = tuple(self.sth["NAME"] or ())
+        if not names:
+            return
+        types = tuple(self.sth["TYPE"] or ())
+        precisions = tuple(self.sth["PRECISION"] or ())
+        scales = tuple(self.sth["SCALE"] or ())
+        nullable = tuple(self.sth["NULLABLE"] or ())
+
+        def at(values, index):
+            return values[index] if index < len(values) else None
+
+        self.types = tuple(_column_type(at(types, i)) for i in range(len(names)))
+        self.description = [
+            (name, self.types[i][0], None, None,
+             at(precisions, i), at(scales, i), at(nullable, i))
+            for i, name in enumerate(names)
+        ]
 
     def fetchone(self):
-        row = list(self.sth.fetchrow_tuple())
+        statement = self._statement()
+        if self.description is None:
+            raise ProgrammingError("the statement has no result set")
+        row = statement.fetchrow_tuple()
         if not row:
             return None
-        for i in range(len(self.types)):
-            if row[i] is not None:
-                row[i] = self.types[i][1](row[i])
-        return row
+        return [
+            converter(value) if value is not None else None
+            for (_, converter), value in zip(self.types, row)
+        ]
 
     def fetchmany(self, size=None):
-        if size is None:
-            size = self.arraysize
-        res = []
-        while size >= 1:
+        remaining = self.arraysize if size is None else size
+        result = []
+        for _ in range(remaining):
             row = self.fetchone()
-            if not row:
+            if row is None:
                 break
-            res.append(row)
-            size = size - 1
-        return res
+            result.append(row)
+        return result
 
     def fetchall(self):
-        res = []
-        while 1:
-            row = self.fetchone()
-            if not row:
-                break
-            res.append(row)
-        return res
+        return list(iter(self.fetchone, None))
 
     def setinputsizes(self, sizes):
         pass
@@ -176,12 +213,12 @@ class cursor:
         pass
 
     def close(self):
-        try:
-            self.sth.finish()
-        except:
-            pass
+        statement = self.sth
         self.sth = None
         self.dbh = None
+        if statement is not None:
+            statement.finish()
+
 
 # Type constructors
 def Date(year, month, day):
@@ -233,6 +270,26 @@ TYPES = {
      -9: ("WVARCHAR", str),
     -10: ("WLONGVARCHAR", str),
 }
+
+def _identity(value):
+    return value
+
+
+_NAMED_TYPES = {name: (name, converter) for name, converter in TYPES.values()}
+_NAMED_TYPES.update({
+    "INT": ("INTEGER", int),
+    "TEXT": ("VARCHAR", str),
+    "DOUBLE PRECISION": ("DOUBLE", float),
+    "BLOB": ("BINARY", _identity),
+})
+
+
+def _column_type(code):
+    if isinstance(code, str):
+        name = code.partition("(")[0].strip().upper()
+        return _NAMED_TYPES.get(name, (code, _identity))
+    return TYPES.get(code, (code, _identity))
+
 
 class TYPE:
     def __init__(self, *values):
