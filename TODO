@@ -8,9 +8,9 @@ document the Perl interface.
 Interpreter isolation
 ~~~~~~~~~~~~~~~~~~~~~
 
-* Support free-threaded CPython with the GIL explicitly disabled. Audit
-  borrowed Python references, conversion and teardown of Perl-owned Python
-  objects, and simultaneous access to a shared Perl interpreter.
+* Extend GIL-disabled execution to the optional per-thread Perl build.
+  Coordinate Perl interpreter disposal with references released on foreign
+  Python threads. The shared Perl build already runs with the GIL disabled.
 * Define the lifetime of Python proxies and callbacks when Perl itself
   clones an interpreter with ithreads. Exercise child exit and parent
   shutdown separately from Python-created worker threads.

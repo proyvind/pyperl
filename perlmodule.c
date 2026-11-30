@@ -228,8 +228,8 @@ call_context(PyObject *value)
     return truth < 0 ? -1 : truth ? G_ARRAY : G_SCALAR;
 }
 
-PyObject *
-call_perl(PyObject *method, SV *object, I32 context,
+static PyObject *
+call_perl_with_keywords(PyObject *method, SV *object, I32 context,
           PyObject *args, PyObject *kwargs)
 {
     PyObject *method_name = NULL;
@@ -307,7 +307,7 @@ call_perl(PyObject *method, SV *object, I32 context,
         function = sv_2mortal(pyo2sv(PyTuple_GET_ITEM(args, 0)));
     PUSHMARK(SP);
     if (object)
-        XPUSHs(object);
+        XPUSHs(sv_2mortal(newRV_inc(SvRV(object))));
     for (Py_ssize_t i = first_argument; i < argc; i++)
         XPUSHs(sv_2mortal(pyo2sv(PyTuple_GET_ITEM(args, i))));
     if (kwargs) {
@@ -336,6 +336,19 @@ call_perl(PyObject *method, SV *object, I32 context,
     Py_XDECREF(method_name);
     return result;
 }
+
+PyObject *
+call_perl(PyObject *method, SV *object, I32 context, PyObject *args, PyObject *kwargs)
+{
+    /* Keyword conversion can reenter Python or allow other threads to run. */
+    PyObject *snapshot = kwargs ? PyDict_Copy(kwargs) : NULL;
+    if (kwargs && !snapshot)
+        return NULL;
+    PyObject *result = call_perl_with_keywords(method, object, context, args, snapshot);
+    Py_XDECREF(snapshot);
+    return result;
+}
+
 
 
 #ifdef MULTI_PERL
@@ -895,6 +908,9 @@ module_exec(PyObject *module)
 #if PY_VERSION_HEX >= 0x03050000
 static PyModuleDef_Slot module_slots[] = {
     {Py_mod_exec, module_exec},
+#if defined(Py_GIL_DISABLED) && !defined(MULTI_PERL)
+    {Py_mod_gil, Py_MOD_GIL_NOT_USED},
+#endif
 #if PY_VERSION_HEX >= 0x030C0000
 #ifdef MULTI_PERL
     {Py_mod_multiple_interpreters, Py_MOD_MULTIPLE_INTERPRETERS_NOT_SUPPORTED},
@@ -991,12 +1007,16 @@ pyperl_start_python(pTHX)
     PyEval_InitThreads();
 #endif
     path = PyUnicode_DecodeFSDefault(SvPV_nolen(directory));
-    if (!path || PyList_Insert(PySys_GetObject("path"), 0, path) < 0) {
-        Py_XDECREF(path);
+    PyObject *sys_module = path ? PyImport_ImportModule("sys") : NULL;
+    PyObject *search_path = sys_module ? PyObject_GetAttrString(sys_module, "path") : NULL;
+    Py_XDECREF(sys_module);
+    int path_status = search_path ? PyList_Insert(search_path, 0, path) : -1;
+    Py_XDECREF(search_path);
+    Py_XDECREF(path);
+    if (path_status < 0) {
         PyErr_Print();
         croak("Cannot add the PyPerl directory to Python's search path");
     }
-    Py_DECREF(path);
     module = PyImport_ImportModule("perl");
     if (!module) {
         PyErr_Print();

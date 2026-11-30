@@ -21,27 +21,38 @@ jobs:
           python-version: ${{ matrix.python }}
       - run: sudo apt-get update && sudo apt-get install -y libperl-dev libdbi-perl libdbd-sqlite3-perl
       - run: python -m pip install setuptools wheel
-      - run: python setup.py build_ext --inplace
-      - name: Verify the compatibility GIL on free-threaded builds
-        if: endsWith(matrix.python, 't')
-        run: python -c 'import sys; assert not sys._is_gil_enabled(); import perl; assert sys._is_gil_enabled()'
-      - run: python -X faulthandler -m unittest discover -v
-      - run: PYTHONPATH="$PWD" PYTHONUNBUFFERED=1 prove --exec "python -X faulthandler" t/*.py
-      - run: PYPERL_BOOT_FROM_PERL=1 python setup.py build_ext --inplace
-      - run: python -X faulthandler -m unittest tests.test_perl_host -v
-      - run: python setup.py sdist --formats=gztar
-      - run: python -m pip wheel --no-build-isolation --no-deps --wheel-dir /tmp/pyperl-wheel dist/*.tar.gz
-      - run: |
-          python -m pip install --no-deps /tmp/pyperl-wheel/*.whl
-          cd /tmp
-          python - <<'PY'
+      - name: Test extensions and installed wheels in both host configurations
+        env:
+          PYPERL_TEST_FREETHREADED: ${{ endsWith(matrix.python, 't') && '1' || '0' }}
+        run: |
+          python setup.py sdist --formats=gztar
+          for PYPERL_BOOT_FROM_PERL in 0 1; do
+            export PYPERL_BOOT_FROM_PERL
+            python setup.py build_ext --inplace
+            if [ "$PYPERL_TEST_FREETHREADED" = 1 ]; then
+              python -c 'import sys; assert not sys._is_gil_enabled(); import perl; assert sys._is_gil_enabled() == bool(perl.MULTI_PERL)'
+            fi
+            python -X faulthandler tests/run.py
+            PYTHONPATH="$PWD" PYTHONUNBUFFERED=1 prove --exec "python -X faulthandler" t/*.py
+            wheel_dir=$(mktemp -d)
+            python -m pip wheel --no-build-isolation --no-deps --wheel-dir "$wheel_dir" dist/*.tar.gz
+            python -m pip install --no-deps --force-reinstall "$wheel_dir"/*.whl
+            ( cd "$wheel_dir"
+              python - <<'PYTHON'
           import os
           import perl
 
           assert perl.MULTI_PERL == int(os.environ["PYPERL_MULTI_PERL"])
+          assert perl.BOOT_FROM_PERL == int(os.environ["PYPERL_BOOT_FROM_PERL"])
           assert perl.eval("6 * 7") == 42
           assert perl.eval("sub { Python::funcall($_[0]) }")(lambda: 42) == 42
-          PY
+          PYTHON
+              if [ "$PYPERL_BOOT_FROM_PERL" = 1 ]; then
+                bundle=$(python -c 'from _pyperl_bootstrap import perl_library; print(perl_library)')
+                perl -I"$bundle" -MPython -e 'die unless Python::eval("6 * 7") == 42'
+              fi
+            )
+          done
 
   windows:
     runs-on: windows-latest

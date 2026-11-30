@@ -82,6 +82,29 @@ item_key(pTHX_ PyObject *owner, SV *key)
 }
 
 
+/* Install defaults atomically when Python shares a globals dict between threads. */
+static int
+ensure_builtins(PyObject *globals)
+{
+#if PY_VERSION_HEX >= 0x03040000
+    PyObject *key = PyUnicode_FromString("__builtins__");
+    if (!key)
+        return -1;
+#if PY_VERSION_HEX >= 0x030D0000
+    int status = PyDict_SetDefaultRef(globals, key, PyEval_GetBuiltins(), NULL);
+#else
+    int status = PyDict_SetDefault(globals, key, PyEval_GetBuiltins()) ? 0 : -1;
+#endif
+    Py_DECREF(key);
+    return status;
+#else
+    if (PyDict_GetItemString(globals, "__builtins__"))
+        return 0;
+    return PyDict_SetItemString(globals, "__builtins__", PyEval_GetBuiltins());
+#endif
+}
+
+
 MODULE = Python::Object        PACKAGE = Python
 
 PROTOTYPES: DISABLE
@@ -569,6 +592,7 @@ eval(str,...)
      Python::exec = 2
    PREINIT:
      dCTX;
+     PyObject *main_module = NULL;
      PyObject *globals = 0;
      PyObject *locals = 0;
    CODE:
@@ -580,28 +604,24 @@ eval(str,...)
         locals = PerlPyObject_pyo(ST(2));
      ENTER_PYTHON;
      if (!globals) {
-        PyObject *m = PyImport_AddModule("__main__");
-        if (m == NULL)
+        main_module = PyImport_AddModuleRef("__main__");
+        if (main_module == NULL)
             croak_on_py_exception();
-        globals = PyModule_GetDict(m);
+        globals = PyModule_GetDict(main_module);
      }
      if (!locals)
         locals = globals;
 
      if (!PyDict_Check(locals) || !PyDict_Check(globals))
      {
+        Py_XDECREF(main_module);
         ENTER_PERL;
         croak("The 2nd and 3rd argument must be dictionaries");
      }
 
-     if (PyDict_GetItemString(globals, "__builtins__") == NULL) {
-       if (PyDict_SetItemString(globals, "__builtins__",
-                        PyEval_GetBuiltins()) != 0)
-           croak_on_py_exception();
-     }
-
-     RETVAL = PyRun_String(str, (ix == 1) ? Py_eval_input : Py_file_input,
-                       globals, locals);
+     RETVAL = ensure_builtins(globals) < 0 ? NULL :
+         PyRun_String(str, (ix == 1) ? Py_eval_input : Py_file_input, globals, locals);
+     Py_XDECREF(main_module);
      if (!RETVAL)
     croak_on_py_exception();
    OUTPUT:

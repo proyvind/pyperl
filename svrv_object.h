@@ -6,7 +6,8 @@
 
 typedef struct {
     PyObject_HEAD
-    SV* rv;               /* always an owned SvRV */
+    SV* rv;               /* owned reference scalar with an immutable referent */
+    svtype kind;          /* collection dispatch never changes when a referent is blessed */
 #ifdef MULTI_PERL
     /* We want to prevent SV* to leak between interpreters */
     refcounted_perl *owned_by;

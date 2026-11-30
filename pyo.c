@@ -187,7 +187,7 @@ clear_handle(Handle *handle)
 void
 pyperl_clear_handles(bridge_state *state)
 {
-    if (!state->handles)
+    if (!state->interpreter)
         return;
     PERL_LOCK;
     while (state->handles)

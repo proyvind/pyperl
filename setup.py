@@ -61,6 +61,8 @@ elif "-lperl" in link_flags:
                 break
 
 macros = []
+if sys.platform == "win32" and sysconfig.get_config_var("Py_GIL_DISABLED"):
+    macros.append(("Py_GIL_DISABLED", "1"))
 sources = ["perlmodule.c", "lang_lock.c", "lang_map.c", "svrv_object.c", "pyo.c", "try_perlapi.c"]
 if MULTI_PERL:
     macros.append(("MULTI_PERL", None))

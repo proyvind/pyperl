@@ -26,6 +26,14 @@ static inline int pyperl_add_object_ref(PyObject *module, const char *name, PyOb
 #define PyModule_AddObjectRef pyperl_add_object_ref
 #endif
 
+#if PY_VERSION_HEX < 0x030D0000
+static inline PyObject *pyperl_import_module_ref(const char *name)
+{
+    return Py_XNewRef(PyImport_AddModule(name));
+}
+#define PyImport_AddModuleRef pyperl_import_module_ref
+#endif
+
 #ifndef Py_XSETREF
 #define Py_XSETREF(destination, source) do { \
     PyObject *old_reference = (PyObject *)(destination); \
