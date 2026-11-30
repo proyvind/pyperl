@@ -14,5 +14,6 @@ int try_hash_delete(HV *hv, SV *key);
 int try_hash_clear(HV *hv);
 int try_scalar_fetch(SV *value, SV **item);
 int try_scalar_store(SV *target, SV *value);
+int try_bless(SV *reference, SV *package);
 
 #endif

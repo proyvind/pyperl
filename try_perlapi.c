@@ -12,7 +12,7 @@
 typedef enum {
     ARRAY_LENGTH, ARRAY_FETCH, ARRAY_STORE, ARRAY_SPLICE,
     HASH_FETCH, HASH_STORE, HASH_EXISTS, HASH_DELETE, HASH_CLEAR, HASH_ENTRIES,
-    SCALAR_FETCH, SCALAR_STORE
+    SCALAR_FETCH, SCALAR_STORE, BLESS
 } Operation;
 
 typedef struct {
@@ -106,6 +106,9 @@ XS_INTERNAL(run_request)
         break;
     case SCALAR_STORE:
         sv_setsv_mg(target, value);
+        break;
+    case BLESS:
+        sv_bless(target, gv_stashsv(value, GV_ADD));
         break;
     }
 
@@ -282,5 +285,12 @@ int
 try_scalar_store(SV *target, SV *value)
 {
     Request request = {.operation = SCALAR_STORE, .target = target, .value = value};
+    return try_request(&request);
+}
+
+int
+try_bless(SV *reference, SV *package)
+{
+    Request request = {.operation = BLESS, .target = reference, .value = package};
     return try_request(&request);
 }

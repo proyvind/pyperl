@@ -9,7 +9,7 @@ void pyperl_start_python(pTHX);
 #endif
 
 void propagate_errsv(void);
-PyObject *call_perl(const char *method, SV* obj, I32 gimme,
+PyObject *call_perl(PyObject *method, SV* obj, I32 gimme,
 		    PyObject *args, PyObject *keywds);
 
 

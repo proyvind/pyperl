@@ -9,6 +9,54 @@ import perlpickle  # Registers the reducer for Perl references.
 
 
 class TestBridge(unittest.TestCase):
+    def test_unicode_class_and_method_names(self):
+        obj = perl.eval("""
+            use utf8;
+            package Måne;
+            sub øk { $_[1] + 1 }
+            package 星;
+            sub liste { (3, 4) }
+            package main;
+            bless {}, 'Måne'
+        """)
+        self.assertEqual(obj.__class__, "Måne")
+        self.assertIn("Måne=HASH", repr(obj))
+        self.assertEqual(obj.øk(41), 42)
+        self.assertEqual(perl.callm("øk", obj, 8), 9)
+        self.assertIn("method øk of", repr(obj.øk))
+        obj.__class__ = "星"
+        self.assertEqual(obj.__class__, "星")
+        self.assertEqual(obj.liste_tuple(), (3, 4))
+        with self.assertRaises(ValueError):
+            obj.__class__ = "bad\x00suffix"
+        with self.assertRaises(AttributeError):
+            getattr(obj, "__class__\x00extra")
+
+    def test_reference_attributes_preserve_errors_and_bound_name(self):
+        scalar = perl.get_ref("$")
+        self.assertEqual(scalar.__repr__(), repr(scalar))
+        with self.assertRaises(AttributeError):
+            getattr(scalar, "absent")
+
+        class BrokenTruth:
+            def __bool__(self):
+                raise LookupError("truth failed")
+
+        with self.assertRaisesRegex(LookupError, "truth failed"):
+            scalar.__readonly__ = BrokenTruth()
+        self.assertFalse(scalar.__readonly__)
+
+        obj = perl.eval("package PyPerlMethods; sub one { 1 } sub two { 2 }; bless {}, __PACKAGE__")
+        method = obj.one
+
+        class ChangeMethod:
+            def __bool__(self):
+                method.__methodname__ = "two"
+                return False
+
+        self.assertEqual(method(__wantarray__=ChangeMethod()), 1)
+        self.assertEqual(method(), 2)
+
     def test_unicode_and_integer_ranges(self):
         echo = perl.eval("sub { $_[0] }")
         for value in ("Øyvind 🌍\0", "\ud800", 2**63, -2**100, 2**100, b"\xff\0"):

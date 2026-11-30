@@ -99,7 +99,7 @@ pysvrv_dealloc(PySVRV *self)
     PERL_SET_CONTEXT(current->my_perl);
 #endif
     ENTER_PYTHON;
-    PyMem_Free(self->methodname);
+    Py_XDECREF(self->methodname);
     PyObject_Del(self);
 }
 
@@ -661,138 +661,94 @@ static PyMethodDef array_methods[] = {
     {NULL, NULL} /* sentinel */
 };
 
-static PyObject*
+static PyObject *
+perl_class_name(pTHX_ SV *value)
+{
+    if (!SvOBJECT(value))
+        return Py_NewRef(Py_None);
+    HV *stash = SvSTASH(value);
+    const char *name = HvNAME(stash);
+    if (!name)
+        return PyUnicode_FromString("__ANON__");
+    return PyUnicode_Decode(name, HvNAMELEN(stash),
+                            HvNAMEUTF8(stash) ? "utf-8" : "latin-1", "strict");
+}
+
+static PyObject *
 pysvrv_getattro(PySVRV *self, PyObject *nameobj)
 {
-    PyObject *val;
     dCTXP;
-    const char *name;
-
-    ASSERT_LOCK_PYTHON;
     CHECK_OWNED_PY;
-    SET_CUR_PERL;
-
-    name = PyUnicode_AsUTF8(nameobj);
+    Py_ssize_t length;
+    const char *name = PyUnicode_AsUTF8AndSize(nameobj, &length);
     if (!name)
         return NULL;
+    if (memchr(name, '\0', length)) {
+        PyErr_SetObject(PyExc_AttributeError, nameobj);
+        return NULL;
+    }
+    if (strEQ(name, "__wantarray__"))
+        return self->gimme == G_VOID ? Py_NewRef(Py_None) : PyLong_FromLong(self->gimme == G_ARRAY);
+    if (strEQ(name, "__methodname__"))
+        return Py_NewRef(self->methodname ? self->methodname : Py_None);
 
-    if (strcmp(name, "__wantarray__") == 0) {
-	if (self->gimme == G_VOID)
-	    val = Py_BuildValue(""); /* None */
-	else 
-	    val = PyLong_FromLong((long)(self->gimme == G_ARRAY));
-	goto success;
-    }
-    else if (strcmp(name, "__methodname__") == 0) {
-	if (self->methodname)
-	    val = PyUnicode_FromString(self->methodname);
-	else
-	    val = Py_BuildValue(""); /* None */
-	goto success;
-    }
-    else if (strcmp(name, "__class__") == 0) {
-	SV *sv;
-	ENTER_PERL;
-	sv =  SvRV(self->rv);
-	if (SvOBJECT(sv)) {
-	    char *klass = HvNAME(SvSTASH(sv));
-	    ENTER_PYTHON;
-	    val = PyUnicode_FromString(klass);
-	}
-	else {
-	    ENTER_PYTHON;
-	    val = Py_BuildValue("");
-	}
-	goto success;
-    }
-    else if (strcmp(name, "__type__") == 0) {
-	const char *tmp;
-	ENTER_PERL;
-	tmp = sv_reftype(SvRV(self->rv), 0);
-	ENTER_PYTHON;
-	val = PyUnicode_FromString(tmp);
-	goto success;
-    }
-    else if (strcmp(name, "__value__") == 0) {
-	SV *sv = SvRV(self->rv);
-	switch (SvTYPE(sv)) {
-	case SVt_PVAV:
-	case SVt_PVHV:
-	case SVt_PVCV:
-	    PyErr_SetString(PyExc_AttributeError, name);
-	    goto error;
-	    break;
-	default:
-            SV *value = NULL;
-            ENTER_PERL;
-            int fetched = try_scalar_fetch(sv, &value);
-            PYTHON_LOCK;
-            val = fetched < 0 ? NULL : sv2pyo(value);
-            PYTHON_UNLOCK;
-            SvREFCNT_dec(value);
-            ENTER_PYTHON;
-	}
-	goto success;
-    }
-    else if (strcmp(name, "__readonly__") == 0) {
-	val = PyLong_FromLong(SvREADONLY(SvRV(self->rv)) != 0);
-	goto success;
-    }
-    else if (self->methodname) {
-	PyErr_SetString(PyExc_AttributeError, name);
-	goto error;
-    }
-    else if (SvOBJECT(SvRV(self->rv))) {
-	PySVRV *method_obj;
-	size_t len = strlen(name);
-	PERL_LOCK;
-	method_obj = (PySVRV *)PySVRV_New(self->rv);
-        PERL_UNLOCK;
-        if (!method_obj)
+    PERL_LOCK;
+    SET_CUR_PERL;
+    SV *value = SvRV(self->rv);
+    svtype type = SvTYPE(value);
+    bool blessed = SvOBJECT(value);
+    PyObject *result;
+    if (strEQ(name, "__class__")) {
+        result = perl_class_name(aTHX_ value);
+    } else if (strEQ(name, "__type__")) {
+        result = PyUnicode_FromString(sv_reftype(value, 0));
+    } else if (strEQ(name, "__readonly__")) {
+        result = PyLong_FromLong(SvREADONLY(value) != 0);
+    } else if (strEQ(name, "__value__")) {
+        if (type == SVt_PVAV || type == SVt_PVHV || type == SVt_PVCV) {
+            PERL_UNLOCK;
+            PyErr_SetObject(PyExc_AttributeError, nameobj);
             return NULL;
-        method_obj->methodname = PyMem_Malloc(len + 1);
-        if (!method_obj->methodname) {
-            Py_DECREF(method_obj);
-            return PyErr_NoMemory();
         }
-        memcpy(method_obj->methodname, name, len + 1);
-
-	if (len > 6 && strEQ(name+len-6, "_tuple")) {
-	    method_obj->methodname[len-6] = '\0';
-	    method_obj->gimme  = G_ARRAY;
-	}
-	else {
-	    method_obj->gimme  = self->gimme;
-	}
-	val = (PyObject *)method_obj;
-	goto success;
-    }
-    else if (SvTYPE(SvRV(self->rv)) == SVt_PVAV || SvTYPE(SvRV(self->rv)) == SVt_PVHV) {
-        PyMethodDef *methods = SvTYPE(SvRV(self->rv)) == SVt_PVHV ?
-                               hash_methods : array_methods;
-        for (PyMethodDef *method = methods; method->ml_name; method++) {
-            if (strcmp(method->ml_name, name) == 0)
-                return PyCFunction_NewEx(method, (PyObject *)self, NULL);
+        SV *item = NULL;
+        PYTHON_UNLOCK;
+        int status = try_scalar_fetch(value, &item);
+        PYTHON_LOCK;
+        result = status < 0 ? NULL : sv2pyo(item);
+        PYTHON_UNLOCK;
+        SvREFCNT_dec(item);
+        ENTER_PYTHON;
+        return result;
+    } else if (blessed && !self->methodname) {
+        PySVRV *bound = (PySVRV *)PySVRV_New(self->rv);
+        PERL_UNLOCK;
+        if (!bound)
+            return NULL;
+        if (length > 6 && strEQ(name + length - 6, "_tuple")) {
+            bound->methodname = PyUnicode_Substring(nameobj, 0, PyUnicode_GET_LENGTH(nameobj) - 6);
+            bound->gimme = G_ARRAY;
+        } else {
+            bound->methodname = Py_NewRef(nameobj);
+            bound->gimme = self->gimme;
         }
-        val = PyObject_GenericGetAttr((PyObject *)self, nameobj);
-        goto success;
+        if (!bound->methodname) {
+            Py_DECREF(bound);
+            return NULL;
+        }
+        return (PyObject *)bound;
+    } else {
+        PERL_UNLOCK;
+        if (!self->methodname && (type == SVt_PVAV || type == SVt_PVHV)) {
+            PyMethodDef *methods = type == SVt_PVHV ? hash_methods : array_methods;
+            for (PyMethodDef *method = methods; method->ml_name; method++) {
+                if (strEQ(method->ml_name, name))
+                    return PyCFunction_NewEx(method, (PyObject *)self, NULL);
+            }
+        }
+        return PyObject_GenericGetAttr((PyObject *)self, nameobj);
     }
-    else if (!(val = PyObject_GenericGetAttr((PyObject *)self, nameobj))) {
-	if (!PyErr_ExceptionMatches(PyExc_AttributeError))
-	    goto error;
-	else
-	    goto success;
-    }
-    else {
-	PyErr_SetString(PyExc_AttributeError, name);
-	goto error;
-    }
-
-error:
-    val = NULL;
-success:
-    ASSERT_LOCK_PYTHON;
-    return val;
+    PERL_UNLOCK;
+    return result;
 }
 
 static int
@@ -806,9 +762,14 @@ pysvrv_setattro(PySVRV *self, PyObject *nameobj, PyObject *val)
     CHECK_OWNED_INT;
     SET_CUR_PERL;
 
-    name = PyUnicode_AsUTF8(nameobj);
+    Py_ssize_t name_length;
+    name = PyUnicode_AsUTF8AndSize(nameobj, &name_length);
     if (!name)
         return -1;
+    if (memchr(name, '\0', name_length)) {
+        PyErr_SetObject(PyExc_AttributeError, nameobj);
+        return -1;
+    }
     if (!val) {
         PyErr_SetString(PyExc_AttributeError, name);
         return -1;
@@ -828,7 +789,6 @@ pysvrv_setattro(PySVRV *self, PyObject *nameobj, PyObject *val)
     else if (strcmp(name, "__methodname__") == 0) {
         Py_ssize_t length;
         const char *text;
-        char *method;
         if (!PyUnicode_Check(val)) {
             PyErr_SetString(PyExc_TypeError, "__methodname__ must be string");
             return -1;
@@ -840,25 +800,24 @@ pysvrv_setattro(PySVRV *self, PyObject *nameobj, PyObject *val)
             PyErr_SetString(PyExc_ValueError, "Perl method name contains a null byte");
             return -1;
         }
-        method = PyMem_Malloc(length + 1);
-        if (!method) {
-            PyErr_NoMemory();
-            return -1;
-        }
-        memcpy(method, text, length + 1);
-        PyMem_Free(self->methodname);
-        self->methodname = method;
+        Py_XSETREF(self->methodname, Py_NewRef(val));
         status = 0;
     }
     else if (strcmp(name, "__class__") == 0) {
 	if (PyUnicode_Check(val)) {
-	    const char *klass = PyUnicode_AsUTF8(val);
-            if (!klass)
+            Py_ssize_t length;
+            const char *name = PyUnicode_AsUTF8AndSize(val, &length);
+            if (!name)
                 return -1;
+            if (memchr(name, '\0', length)) {
+                PyErr_SetString(PyExc_ValueError, "Perl class name contains a null byte");
+                return -1;
+            }
 	    ENTER_PERL;
-	    sv_bless(self->rv, gv_stashpv(klass, 1));
+            SV *package = newSVpvn_utf8(name, length, 1);
+            status = try_bless(self->rv, package);
+            SvREFCNT_dec(package);
 	    ENTER_PYTHON;
-	    status = 0;
 	}
 	else if (val == Py_None) {
 	    /* unbless */
@@ -895,10 +854,16 @@ pysvrv_setattro(PySVRV *self, PyObject *nameobj, PyObject *val)
 	/* to give write access to this attribute is not really a good idea,
 	 * but it can be fun for experimentation.
 	 */
-	if (PyObject_IsTrue(val))
-	    SvREADONLY_on(SvRV(self->rv));
-	else
-	    SvREADONLY_off(SvRV(self->rv));
+        int truth = PyObject_IsTrue(val);
+        if (truth < 0)
+            return -1;
+        PERL_LOCK;
+        SET_CUR_PERL;
+        if (truth)
+            SvREADONLY_on(SvRV(self->rv));
+        else
+            SvREADONLY_off(SvRV(self->rv));
+        PERL_UNLOCK;
 	status = 0;
     }
     else {
@@ -918,55 +883,40 @@ pysvrv_call(PySVRV *self, PyObject *arg, PyObject *kw)
     PyObject *res;
     ASSERT_LOCK_PYTHON;
     CHECK_OWNED_PY;
-    res = call_perl(self->methodname, self->rv, self->gimme, arg, kw);
+    PyObject *method = Py_XNewRef(self->methodname);
+    res = call_perl(method, self->rv, self->gimme, arg, kw);
+    Py_XDECREF(method);
     ASSERT_LOCK_PYTHON;
     return res;
 }
 
 
-static PyObject*
+static PyObject *
 pysvrv_repr(PySVRV *self)
 {
-    SV* tmp_sv;
-    SV* sv;
-    PyObject* o;
     dCTXP;
-
-    ASSERT_LOCK_PYTHON;
     CHECK_OWNED_PY;
-    ENTER_PERL;
+    PERL_LOCK;
     SET_CUR_PERL;
-
-    tmp_sv = newSVpvn("<", 1);
-    sv = SvRV(self->rv);
-    if (self->methodname) {
-	sv_catpvf(tmp_sv, "method %s of ", self->methodname);
+    SV *value = SvRV(self->rv);
+    PyObject *klass = perl_class_name(aTHX_ value);
+    PyObject *description = NULL;
+    if (klass) {
+        const char *type = sv_reftype(value, 0);
+        description = klass == Py_None
+            ? PyUnicode_FromFormat("perl %s(%p) ref at %p", type, (void *)value, (void *)self)
+            : PyUnicode_FromFormat("perl %U=%s(%p) ref at %p", klass, type, (void *)value, (void *)self);
+        Py_DECREF(klass);
     }
-
-    sv_catpvn(tmp_sv, "perl ", 5);
-    if (SvOBJECT(sv)) {
-	sv_catpvf(tmp_sv, "%s=", HvNAME(SvSTASH(sv)));
-    }
-    sv_catpvf(tmp_sv, "%s(0x%p) ref at %p",
-	      sv_reftype(sv, 0), sv, self);
-
-#if 0
-    sv_catpvf(tmp_sv, " (%s)", self->gimme == G_VOID   ? "G_VOID" :
-	      self->gimme == G_SCALAR ? "G_SCALAR" :
-	      self->gimme == G_ARRAY  ? "G_ARRAY"  : "?");
-#endif
-  
-    sv_catpvn(tmp_sv, ">", 1);
-    PYTHON_LOCK;
-    o = PyUnicode_FromStringAndSize(SvPVX(tmp_sv), SvCUR(tmp_sv));
-    PYTHON_UNLOCK;
-    SvREFCNT_dec(tmp_sv);
-    ENTER_PYTHON;
-
-    ASSERT_LOCK_PYTHON;
-    return o;
+    PERL_UNLOCK;
+    if (!description)
+        return NULL;
+    PyObject *result = self->methodname
+        ? PyUnicode_FromFormat("<method %U of %U>", self->methodname, description)
+        : PyUnicode_FromFormat("<%U>", description);
+    Py_DECREF(description);
+    return result;
 }
-
 
 static void
 type_error(char *msg, SV* sv)
