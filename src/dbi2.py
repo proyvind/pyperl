@@ -109,6 +109,9 @@ class connection:
 class cursor:
     def __init__(self, dbh):
         self.dbh = dbh
+        # DBD::SQLite may call sqlite3_table_column_metadata with a null
+        # table name for expressions. SQLite leaves that behavior undefined.
+        self._supports_nullability = dbh["Driver"]["Name"] not in ("SQLite", b"SQLite")
         self.sth = None
         self.arraysize = 1
         self.description = None
@@ -173,7 +176,7 @@ class cursor:
 
         precisions = optional_metadata("PRECISION")
         scales = optional_metadata("SCALE")
-        nullable = optional_metadata("NULLABLE")
+        nullable = optional_metadata("NULLABLE") if self._supports_nullability else ()
         null_flags = {0: False, "0": False, "": False, 1: True, "1": True}
 
         def at(values, index):

@@ -7,6 +7,26 @@ import perl
 SQLITE = "dbi:SQLite:dbname=:memory:"
 
 
+class TestDriverMetadata(unittest.TestCase):
+    def test_optional_attributes_from_other_drivers(self):
+        class Statement(dict):
+            def __getitem__(self, attribute):
+                if attribute == "PRECISION":
+                    raise perl.PerlError("driver does not support precision")
+                return super().__getitem__(attribute)
+
+            def fetchrow_tuple(self):
+                return ()
+
+        cursor = dbi2.cursor({"Driver": {"Name": "test"}})
+        cursor.sth = Statement(NAME=["a", "b", "c"], TYPE=[4, 4, 4],
+                               SCALE=[0, 0, 0], NULLABLE=[0, 1, 2])
+        cursor._read_description()
+        self.assertEqual([column[4:] for column in cursor.description],
+                         [(None, 0, False), (None, 0, True), (None, 0, None)])
+        self.assertIsNone(cursor.fetchone())
+
+
 class TestDBIAdapters(unittest.TestCase):
     def setUp(self):
         for module in ("DBI", "DBD::SQLite"):
@@ -73,6 +93,7 @@ class TestDBIAdapters(unittest.TestCase):
         cursor.execute("SELECT id, value FROM sample WHERE id >= ? ORDER BY id", (1,))
         self.assertEqual([(column[0], column[1]) for column in cursor.description],
                          [("id", "INTEGER"), ("value", "VARCHAR")])
+        self.assertEqual([column[6] for column in cursor.description], [None, None])
         self.assertEqual(cursor.fetchmany(0), [])
         self.assertEqual(cursor.fetchone(), [1, "first"])
         self.assertEqual(cursor.fetchall(), [[2, None]])
