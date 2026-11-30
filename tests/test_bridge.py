@@ -132,6 +132,15 @@ class TestBridge(Case):
         with self.assertRaisesRegex(CallbackError, "original traceback"):
             original(fail)
 
+    def test_perl_aliases_and_reference_ownership(self):
+        values = perl.array([21])
+        perl.eval("sub { push @{$_[0]}, 42; $_[0] = [7] }")(values)
+        self.assertEqual(list(values), [21, 42])
+
+        saved = []
+        perl.eval("sub { my $v = [13]; $_[0]->($v); $v = [9] }")(saved.append)
+        self.assertEqual(list(saved[0]), [13])
+
     def test_extended_slices_and_sort(self):
         array = perl.array([5, 1, 3, 2, 4])
         self.assertEqual(list(array[::-2]), [4, 3, 5])

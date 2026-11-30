@@ -70,7 +70,7 @@ pyo2sv(PyObject *o)
 #endif
             )
     {
-	return SvREFCNT_inc(PySVRV_RV(o));
+	return newRV_inc(SvRV(PySVRV_RV(o)));
     }
     else {
 	return newPerlPyObject_inc(o);
