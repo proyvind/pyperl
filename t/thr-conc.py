@@ -27,7 +27,7 @@ def rendezvous(directory, worker):
                     die "worker $peer did not reach step $step" if time() >= $deadline;
                     sleep(0.01);
                 }
-                push @seen, $step;
+                push @seen, 0 + $step;
             }
             return \@seen;
         }

@@ -20,13 +20,20 @@ class PerlPackageImports(Case):
         self.assertEqual(md5_hex(data), expected)
         self.assertEqual(start(md5_hex, data).result(), expected)
 
+        def import_in_worker():
+            from perlmod.Digest.MD5 import md5_hex
+            return md5_hex(data)
+
+        self.assertEqual(start(import_in_worker).result(), expected)
+
     def test_namespace_exports_and_missing_dependency(self):
         with temporary_directory() as directory:
             namespace = os.path.join(directory, "PyPerlImportFixture")
             os.mkdir(namespace)
             with open(os.path.join(namespace, "Example.pm"), "w") as stream:
                 stream.write("package PyPerlImportFixture::Example; our @EXPORT = qw(&answer);"
-                             "sub answer { 42 } sub version { 2 } 1;")
+                             "sub answer { 42 } sub version { 2 } "
+                             r"sub new { my ($class, %args) = @_; bless \%args, $class } 1;")
             with open(os.path.join(namespace, "Broken.pm"), "w") as stream:
                 stream.write("package PyPerlImportFixture::Broken; use PyPerlMissingDependency; 1;")
             perl.eval("sub { unshift @INC, $_[0] }")(directory)
@@ -36,6 +43,12 @@ class PerlPackageImports(Case):
                 self.assertEqual(module.__all__, ["answer"])
                 self.assertEqual(module.answer(), 42)
                 self.assertEqual(module.version(), 2)
+                perl.eval("sub PyPerlImportFixture::Example::late { 13 }")
+                self.assertEqual(module.late(), 13)
+                from perlmod import Perl
+                instance = Perl.PyPerlImportFixture.Example(label="blå", value=42)
+                self.assertEqual(instance["label"], "blå")
+                self.assertEqual(instance["value"], 42)
                 with self.assertRaises(AttributeError):
                     module.absent
                 from perlmod import ModuleNotFoundError

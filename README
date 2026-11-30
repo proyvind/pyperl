@@ -13,6 +13,7 @@ Build and test
 PyPerl supports CPython 3.0 through 3.15.2. Build against the headers
 for the interpreter that will load the extension, with a C11 compiler
 and a Perl 5 installation providing development headers and shared libperl.
+Tested Perl versions include 5.26.3, 5.32.1, 5.40 and 5.44.
 For Debian and Ubuntu, install build-essential, python3-dev, perl and
 libperl-dev. Builds bundle Python::Object for the same Perl ABI used at
 compile time. Rebuild after switching to an incompatible Perl ABI.
@@ -21,7 +22,9 @@ On native 64-bit Windows, use 64-bit CPython and Strawberry Perl with
 its matching GCC on PATH. For a standard installation, add both
 C:\Strawberry\perl\bin and C:\Strawberry\c\bin. To select another
 installation, set PERL to its perl.exe and put its compiler on PATH.
-For Cygwin, use Cygwin's own Python, Perl and GCC together.
+When Strawberry Perl starts Python, put the directory containing the
+matching python3XY.dll on PATH as well. For Cygwin, use Cygwin's own
+Python, Perl and GCC together.
 
 Install from the project directory with:
 
