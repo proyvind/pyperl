@@ -18,7 +18,7 @@ use overload '""'   => \&Python::PyObject_Str,
                              return sub { Python::funcall($self, @_) }
                            };
 
-$VERSION = '1.00';
+$VERSION = '2.0';
 
 # Python extensions imported later must also see the embedded libpython.
 sub dl_load_flags { 0x01 }

@@ -4,11 +4,12 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "pyperl"
-version = "1.0.1"
+version = "2.0"
 description = "Embed Perl in CPython and call Python from Perl"
 readme = "README.md"
 requires-python = ">=3.10"
-authors = [{name = "ActiveState"}]
+authors = [{name = "ActiveState"}, {name = "Per Øyvind Karlsen"}]
+maintainers = [{name = "Per Øyvind Karlsen"}]
 license = "Artistic-1.0-Perl OR GPL-1.0-or-later"
 license-files = ["LICENSE", "licenses/*"]
 classifiers = [
