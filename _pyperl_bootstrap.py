@@ -40,3 +40,30 @@ def run_awaitable(awaitable):
         return await awaitable
 
     return asyncio.run(resolve())
+
+
+def dup_handle(file, mode="r"):
+    """Duplicate a Python file descriptor as a raw Perl filehandle."""
+    import operator
+    import perl
+
+    modes = {"r": "<&", "w": ">&", "r+": "+<&"}
+    if mode not in modes:
+        raise ValueError("mode must be 'r', 'w' or 'r+'")
+    fd = operator.index(file.fileno() if hasattr(file, "fileno") else file)
+    if fd < 0:
+        raise ValueError("file descriptor must be non-negative")
+    return perl.call("Python::_pyperl_dup_handle", fd, modes[mode])
+
+
+def _open_descriptor(fd, mode):
+    """Return a Python binary stream that owns its duplicate."""
+    import os
+
+    modes = {"r": "rb", "w": "wb", "r+": "r+b"}
+    if mode not in modes:
+        raise ValueError("mode must be 'r', 'w' or 'r+'")
+    # The opener transfers ownership of the duplicate to FileIO, including
+    # when initialization fails after opening the descriptor.
+    return open("<Perl filehandle>", modes[mode], buffering=0,
+                opener=lambda name, flags: os.dup(fd))

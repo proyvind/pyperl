@@ -179,8 +179,13 @@ namespace.  E.g.:
 
   Python::raise(Python::Err::TypeError, "'foo' wanted here");
 
-=back
+=item dup_handle($perl_handle, $mode)
 
+Return a Python binary stream with its own descriptor. The mode defaults
+to C<r> and also accepts C<w> and C<r+>. Closing either handle leaves the
+other one open. Reads, writes and seeks share the same underlying offset.
+
+=back
 
 =head2 Modern Python protocols
 

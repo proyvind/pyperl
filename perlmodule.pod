@@ -54,6 +54,14 @@ flagged strings remain text. The default decodes valid UTF-8 and returns
 bytes for other octets. The setting is local to the Python context and
 can be nested. Perl may use an unflagged key when storing ASCII hash keys.
 
+=item perl.dup_handle( FILE, MODE="r" )
+
+Duplicate an open file descriptor or an object with C<fileno()> as a
+raw Perl filehandle. Modes are C<r>, C<w> or C<r+>. The duplicate
+shares the underlying file offset. Each language closes its own handle.
+Flush buffered streams before switching languages. For the reverse
+operation use C<Python::dup_handle>.
+
 =item perl.require( MODULE )
 
 This will load the perl module into the perl interpreter.  If the
@@ -112,6 +120,10 @@ The following attributes are available:
 =item perl.PerlError
 
 The perl exception object.  See the section on Exceptions below.
+
+The exception's C<value> attribute holds the original Perl value. Blessed
+errors retain their class and methods. The string representation is also
+available through Python's normal C<str(error)>.
 
 =item perl.MULTI_PERL
 

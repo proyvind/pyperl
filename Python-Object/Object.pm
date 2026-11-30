@@ -153,6 +153,23 @@ sub AUTOLOAD {
 
 package Python;
 
+sub _pyperl_error_text { "$_[0]" }
+
+sub _pyperl_dup_handle {
+    my ($fd, $mode) = @_;
+    open my $copy, $mode, $fd or die "Cannot duplicate Perl filehandle: $!";
+    binmode($copy, ':raw') or die "Cannot set binary filehandle mode: $!";
+    return $copy;
+}
+
+sub dup_handle {
+    my ($handle, $mode) = @_;
+    my $fd = fileno($handle);
+    Carp::croak("Expected an open Perl filehandle") unless defined $fd;
+    return funcall(getattr(Import("_pyperl_bootstrap"), "_open_descriptor"),
+                   $fd, $mode // "r");
+}
+
 sub _pyperl_array_splice {
     my ($array, $start, $remove, @replacement) = @_;
     splice @$array, $start, $remove, @replacement;
@@ -214,7 +231,8 @@ sub KW {
 require Exporter;
 *import = \&Exporter::import;
 
-our @EXPORT_OK = qw(hasattr getattr setattr delattr
+our @EXPORT_OK = qw(object int long float complex list tuple dict id raise dup_handle
+                    hasattr getattr setattr delattr
                     getitem setitem delitem
                     str repr cmp type hash len
                     exec eval
