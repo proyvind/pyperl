@@ -116,36 +116,68 @@ PerlInterpreter *main_perl = 0;
 #include "pyo.h"
 
 
-void
-propagate_errsv()
+/* Run user-defined exception stringification under Perl's eval boundary. */
+static SV *
+perl_error_text(pTHX_ SV *error)
 {
-    STRLEN n_a;
+    if (!SvROK(error))
+        return newSVsv(error);
+    dSP;
+    ENTER;
+    SAVETMPS;
+    save_scalar(PL_errgv);
+    PUSHMARK(SP);
+    XPUSHs(error);
+    PUTBACK;
+    I32 count = call_pv("Python::_pyperl_error_text", G_SCALAR | G_EVAL);
+    SPAGAIN;
+    SV *text;
+    if (count == 1 && !SvROK(ERRSV) && !SvTRUE(ERRSV)) {
+        text = newSVsv(TOPs);
+    } else {
+        text = newSVpvf("%s exception", sv_reftype(SvRV(error), 1));
+    }
+    SP -= count;
+    PUTBACK;
+    FREETMPS;
+    LEAVE;
+    return text;
+}
+
+void
+propagate_errsv(void)
+{
     dCTXP;
-
-    ASSERT_LOCK_BOTH;
-
     PerlPyErr *py_err = PerlPyErr_from_sv(ERRSV);
     if (py_err) {
         PyErr_Restore(Py_XNewRef(py_err->type), Py_XNewRef(py_err->value),
                       Py_XNewRef(py_err->traceback));
+        return;
     }
-    else {
-        PyObject *message;
-        const char *text;
+
+    SV *error = newSVsv(ERRSV);
+    PyObject *value = sv2pyo(error);
+    if (value) {
         PYTHON_UNLOCK;
-        text = SvPV(ERRSV, n_a);
+        SV *text = perl_error_text(aTHX_ error);
+        STRLEN length;
+        const char *bytes = SvPV(text, length);
         PYTHON_LOCK;
-        message = PyUnicode_DecodeUTF8(text, n_a,
-                                      SvUTF8(ERRSV) ? "strict" : "replace");
-        if (message) {
-            PyErr_SetObject(PerlError, message);
-            Py_DECREF(message);
-        }
+        PyObject *message = PyUnicode_DecodeUTF8(bytes, length, "replace");
+        PYTHON_UNLOCK;
+        SvREFCNT_dec(text);
+        PYTHON_LOCK;
+        PyObject *exc = message ? PyObject_CallOneArg(PerlError, message) : NULL;
+        if (exc && PyObject_SetAttrString(exc, "value", value) == 0)
+            PyErr_SetObject(PerlError, exc);
+        Py_XDECREF(exc);
+        Py_XDECREF(message);
+        Py_DECREF(value);
     }
-
-    ASSERT_LOCK_BOTH;
+    PYTHON_UNLOCK;
+    SvREFCNT_dec(error);
+    PYTHON_LOCK;
 }
-
 
 /* Consume the complete Perl stack frame, including on conversion errors. */
 static PyObject *
@@ -777,7 +809,7 @@ PyInit_perl(void)
     const int embeds_python = 0;
 #endif
     PerlError = PyErr_NewException("perl.PerlError", NULL, NULL);
-    if (!PerlError || initialize_string_mode(m) < 0 ||
+    if (!PerlError || initialize_protocols(m) < 0 ||
         PyModule_AddObjectRef(m, "PerlError", PerlError) < 0 ||
         PyModule_AddIntConstant(m, "BOOT_FROM_PERL", embeds_python) < 0 ||
 #ifdef MULTI_PERL

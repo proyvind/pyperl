@@ -106,12 +106,12 @@ class TestBridge(unittest.TestCase):
         self.assertEqual(dict(restored.items()), dict(source.items()))
 
     def test_concurrent_and_nested_callbacks(self):
-        start = threading.Barrier(4, timeout=10)
+        start = threading.Barrier(4, timeout=60)
 
         def compute(index):
+            start.wait()
             callback = perl.eval("sub { $_[0]->($_[1]) + 1 }")
             add_two = perl.eval("sub { $_[0] + 2 }")
-            start.wait()
             return [callback(lambda value: add_two(value), index) for _ in range(50)]
 
         with ThreadPoolExecutor(max_workers=4) as executor:

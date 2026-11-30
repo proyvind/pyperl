@@ -81,21 +81,26 @@ pyo2sv(PyObject *o)
 static PyObject *binary_strings;
 
 int
-initialize_string_mode(PyObject *module)
+initialize_protocols(PyObject *module)
 {
     PyObject *helpers = PyImport_ImportModule("_pyperl_bootstrap");
     if (!helpers)
         return -1;
     binary_strings = PyObject_GetAttrString(helpers, "_binary_strings");
-    PyObject *context = PyObject_GetAttrString(helpers, "byte_strings");
-    Py_DECREF(helpers);
-    if (!context || !binary_strings) {
-        Py_XDECREF(context);
-        return -1;
+    const char *names[] = {"byte_strings", "dup_handle"};
+    if (binary_strings) {
+        for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
+            PyObject *helper = PyObject_GetAttrString(helpers, names[i]);
+            if (!helper || PyModule_AddObjectRef(module, names[i], helper) < 0) {
+                Py_XDECREF(helper);
+                Py_CLEAR(binary_strings);
+                break;
+            }
+            Py_DECREF(helper);
+        }
     }
-    int result = PyModule_AddObjectRef(module, "byte_strings", context);
-    Py_DECREF(context);
-    return result;
+    Py_DECREF(helpers);
+    return binary_strings ? 0 : -1;
 }
 
 static PyObject *

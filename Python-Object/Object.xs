@@ -425,6 +425,26 @@ PyObject_RichCompareBool(o1, o2, opid)
    OUTPUT:
      RETVAL
 
+int
+PyObject_Compare(a, b)
+    PyObject *a
+    PyObject *b
+    PREINIT:
+        dCTX;
+        int less, greater;
+    CODE:
+        ENTER_PYTHON;
+        less = PyObject_RichCompareBool(a, b, Py_LT);
+        if (less < 0)
+            croak_on_py_exception();
+        greater = PyObject_RichCompareBool(a, b, Py_GT);
+        if (greater < 0)
+            croak_on_py_exception();
+        RETVAL = greater - less;
+        ENTER_PERL;
+    OUTPUT:
+        RETVAL
+
 IV
 PyObject_Hash(o)
      PyObject *o
