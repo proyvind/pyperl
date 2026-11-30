@@ -39,11 +39,19 @@ def _callback_ids(value):
 def _copy_into_perl_thread(value, memo):
     from copy import deepcopy
 
-    copied = deepcopy(value, memo)
-    callbacks = _callback_ids(value)
-    if callbacks and not callbacks.isdisjoint(_callback_ids(copied)):
-        raise TypeError("callback has no independent copy in the Perl ithread")
-    return copied
+    entries = len(memo)
+    try:
+        copied = deepcopy(value, memo)
+        callbacks = _callback_ids(value)
+        if callbacks and not callbacks.isdisjoint(_callback_ids(copied)):
+            raise TypeError("callback has no independent copy in the Perl ithread")
+        return copied
+    except BaseException:
+        # deepcopy registers containers before visiting their children. Keep
+        # earlier successful copies, and discard this attempt's partial ones.
+        while len(memo) > entries:
+            memo.popitem()
+        raise
 
 
 @contextmanager

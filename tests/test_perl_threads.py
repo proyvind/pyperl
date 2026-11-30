@@ -65,6 +65,19 @@ class PerlThreadTests(unittest.TestCase):
         for value in (CannotCopy(), lambda: 23, {"callback": lambda: 23}):
             self.assertIn("cannot be copied", rejected(value))
 
+    def test_repeated_reference_to_partially_copied_container(self):
+        errors = perl.eval("""sub {
+            return threads->create(sub {
+                return join "|", map {
+                    local $@;
+                    eval { Python::id($_) };
+                    $@ ? "rejected" : "accepted";
+                } @_;
+            }, @_)->join;
+        }""")
+        value = [[], CannotCopy()]
+        self.assertEqual(errors(value, value), "rejected|rejected")
+
     def test_children_release_copies_and_invalidate_child_perl_references(self):
         del saved[:]
         copies = []
