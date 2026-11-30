@@ -74,7 +74,8 @@ Perl package's capitalization and replace C<::> with dots:
     from perlmod.Digest.MD5 import md5_hex
     digest = md5_hex(b"abc")
 
-An explicit import may name any defined subroutine. A star import uses
+Package and symbol names may contain Unicode identifiers. An explicit import
+may name any defined subroutine. A star import uses
 the package's default C<@EXPORT> subroutines. Each call uses the Perl
 interpreter of the calling thread. A missing package raises
 C<ModuleNotFoundError>. If a package exists but fails to load,
@@ -95,7 +96,7 @@ This is used to call class methods, like constructors.
 
 This function check if a thing identified by NAME is defined in the
 perl name space.  If the name is not prefixed with a perl data type
-symbol ("$", "@", "%", "$" or "&") then it is assumed to be the name
+symbol ("$", "@", "%" or "&") then it is assumed to be the name
 of a function (i.e. "&" is assumed).
 
 =item perl.get_ref( NAME, [ CREATE ] )
@@ -106,7 +107,7 @@ anonymous perl data objects.
 
 The C<NAME> argument is the name of the thing to obtain a reference
 to.  If the name is not prefixed with a perl data type symbol ("$",
-"@", "%", "$" or "&") then it is assumed to be the name of a function
+"@", "%" or "&") then it is assumed to be the name of a function
 (i.e. "&" is assumed).  If the optional C<CREATE> argument is given
 and is TRUE, then the named object will be created unless it already
 exists.  If C<CREATE> is FALSE, and the named object does not exists,

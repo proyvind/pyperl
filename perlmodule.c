@@ -553,122 +553,91 @@ eval_tuple(PyObject *self, PyObject *source)
 static PyObject *
 require(PyObject *self, PyObject *args)
 {
-    char *module;
-    SV *code;
-    SV *res_sv;
-    PyObject *res_pyo;
-    STRLEN n_a;
-    int errsv;
-    dCTXP;
-
-    ASSERT_LOCK_PYTHON;
-  
-    if (!PyArg_ParseTuple(args, "s:perl.require", &module))
-    return NULL;
-
-    ENTER_PERL;
-    SET_CUR_PERL;
-    PERL_PIN;
-
-    ENTER;
-    SAVETMPS;
-    save_scalar(PL_errgv);
-    RESTORE_UNSAFE_ENV;
-
-    code = newSVpv("require ", 0);
-    sv_catpv(code, module);
-
-    res_sv = eval_pv(SvPVx(code, n_a), FALSE);
-    SvREFCNT_dec(code);
-    errsv = SvROK(ERRSV) || SvTRUE(ERRSV);
-
-    PYTHON_LOCK;
-
-    if (errsv) {
-    propagate_errsv();
-    res_pyo = NULL;
-    }
-    else {
-    res_pyo = sv2pyo(res_sv);
-    }
-
-    PYTHON_UNLOCK;
-
-    FREETMPS;
-    LEAVE;
-    PERL_UNPIN;
-
-    ENTER_PYTHON;
-    return res_pyo;
+    const char *name;
+    if (!PyArg_ParseTuple(args, "s:perl.require", &name))
+        return NULL;
+    PyObject *source = PyUnicode_FromFormat("require %s", name);
+    if (!source)
+        return NULL;
+    PyObject *result = eval_source(source, G_SCALAR);
+    Py_DECREF(source);
+    return result;
 }
 
+/* Parse a Perl sigil before looking up the UTF-8 symbol in its package. */
+static char
+symbol_sigil(const char **name, bool anonymous)
+{
+    U8 first = (U8)**name;
+    if (first && (isIDFIRST(first) || first >= 0x80))
+        return '&';
+    if (!first) {
+        PyErr_SetString(PerlError, "Missing identifier name");
+        return 0;
+    }
+    (*name)++;
+    if (first != '$' && first != '@' && first != '%' && first != '&') {
+        PyErr_Format(PerlError, "Bad type spec '%c'", (int)first);
+        return 0;
+    }
+    if (!**name && (!anonymous || first == '&')) {
+        PyErr_SetString(PerlError, "Missing identifier name");
+        return 0;
+    }
+    return (char)first;
+}
+
+static SV *
+named_symbol(pTHX_ const char *name, char sigil, bool create)
+{
+    STRLEN length = strlen(name);
+    I32 flags = SVf_UTF8 | (create ? GV_ADD : 0);
+    if (sigil == '&')
+        return (SV *)get_cvn_flags(name, length, flags);
+    svtype type = sigil == '$' ? SVt_PV : sigil == '@' ? SVt_PVAV : SVt_PVHV;
+    GV *glob = gv_fetchpvn_flags(name, length, flags, type);
+    if (!glob)
+        return NULL;
+    if (sigil == '@')
+        return (SV *)(create ? GvAVn(glob) : GvAV(glob));
+    if (sigil == '%')
+        return (SV *)(create ? GvHVn(glob) : GvHV(glob));
+    return GvSV(glob);
+}
 
 static PyObject *
 defined(PyObject *self, PyObject *args)
 {
-    char *name;
-    char type;
-    SV* sv;
+    const char *name;
     dCTXP;
-
-    ASSERT_LOCK_PYTHON;
     if (!PyArg_ParseTuple(args, "s:perl.defined", &name))
-    return NULL;
+        return NULL;
+    char sigil = symbol_sigil(&name, false);
+    if (!sigil)
+        return NULL;
+
     ENTER_PERL;
     SET_CUR_PERL;
-
     ENTER;
     RESTORE_UNSAFE_ENV;
-
-    if (isIDFIRST(*name)) {
-    type = '&';
-    }
-    else {
-    type = *name;
-    name++;
-    }
-
-    if (*name) {
-    switch (type) {
-    case '$': sv =      get_sv(name, 0); break;
-    case '@': sv = (SV*)get_av(name, 0); break;
-    case '%': sv = (SV*)get_hv(name, 0); break;
-    case '&': sv = (SV*)get_cv(name, 0); break;
-    default:
-        LEAVE;
-        ENTER_PYTHON;
-        PyErr_Format(PerlError, "Bad type spec '%c'", type);
-        return NULL;
-    }
-    }
-    else {
+    bool found = named_symbol(aTHX_ name, sigil, false) != NULL;
     LEAVE;
     ENTER_PYTHON;
-    PyErr_Format(PerlError, "Missing identifier name");
-    return NULL;
-    }
-    LEAVE;
-    ENTER_PYTHON;
-    return Py_BuildValue("i", (sv != 0));
+    return PyLong_FromLong(found);
 }
-
 
 static PyObject *
 get_ref(PyObject *self, PyObject *args, PyObject *keywds)
 {
-    char *name;
+    static char *kwlist[] = {"name", "create", NULL};
+    const char *name;
     PyObject *create_arg = Py_False;
-    char type;
-    SV* sv;
-    PyObject* pyo;
-    static char *kwlist[] = { "name", "create", NULL };
     dCTXP;
-
-    ASSERT_LOCK_PYTHON;
-
-    /* Establish 'name' and 'create' */
     if (!PyArg_ParseTupleAndKeywords(args, keywds, "s|O:perl.get_ref", kwlist,
-                     &name, &create_arg))
+                                     &name, &create_arg))
+        return NULL;
+    char sigil = symbol_sigil(&name, true);
+    if (!sigil)
         return NULL;
     int create = PyObject_IsTrue(create_arg);
     if (create < 0)
@@ -676,64 +645,31 @@ get_ref(PyObject *self, PyObject *args, PyObject *keywds)
 
     PERL_LOCK;
     SET_CUR_PERL;
-
     ENTER;
     RESTORE_UNSAFE_ENV;
-
-    /* We assume that none of the stuff below can trigger perl code to
-     * start running, so it is safe to hold both locks while doing this work.
-     */
-
-    if (isIDFIRST(*name)) {
-    type = '&';
-    }
-    else {
-    type = *name;
-    name++;
-    }
-
+    SV *target;
     if (*name) {
-    switch (type) {
-    case '$': sv =      get_sv(name, create); break;
-    case '@': sv = (SV*)get_av(name, create); break;
-    case '%': sv = (SV*)get_hv(name, create); break;
-    case '&': sv = (SV*)get_cv(name, create); break;
-    default:
-        LEAVE;
-        PERL_UNLOCK;
-        PyErr_Format(PerlError, "Bad type spec '%c'", type);
-        return NULL;
+        target = named_symbol(aTHX_ name, sigil, create);
+        if (!target) {
+            LEAVE;
+            PERL_UNLOCK;
+            PyErr_Format(PerlError, "No perl object named %s", name);
+            return NULL;
+        }
+        SvREFCNT_inc(target);
+    } else if (sigil == '@') {
+        target = (SV *)newAV();
+    } else if (sigil == '%') {
+        target = (SV *)newHV();
+    } else {
+        target = newSV(0);
     }
-    if (!sv) {
-        LEAVE;
-        PERL_UNLOCK;
-        PyErr_Format(PerlError, "No perl object named %s", name);
-        return NULL;
-    }
-    SvREFCNT_inc(sv);
-    }
-    else {
-    switch (type) {
-    case '$': sv =      newSV(0); break;
-    case '@': sv = (SV*)newAV();  break;
-    case '%': sv = (SV*)newHV();  break;
-    default:
-        LEAVE;
-        PERL_UNLOCK;
-        PyErr_Format(PerlError, "Bad type spec '%c'", type);
-        return NULL;
-    }
-    }
-
-    sv = newRV_noinc(sv);
-    pyo = PySVRV_New(sv);
-    SvREFCNT_dec(sv);  /* since PySVRV_New incremented it */
+    SV *reference = newRV_noinc(target);
+    PyObject *result = PySVRV_New(reference);
+    SvREFCNT_dec(reference);
     LEAVE;
-
     PERL_UNLOCK;
-    ASSERT_LOCK_PYTHON;
-
-    return pyo;
+    return result;
 }
 
 
