@@ -118,11 +118,14 @@ jobs:
             perl-DBI
             perl-DBD-SQLite
             python312-devel
+            python312-pip
             python312-setuptools
       - shell: 'C:\cygwin\bin\bash.exe --noprofile --norc -eo pipefail {0}'
         run: |
           export PATH="/usr/bin:$PATH"
           cd "$(cygpath -u "$GITHUB_WORKSPACE")"
-          python3.12 setup.py build_ext --inplace
-          PYTHONPATH="$PWD/src" python3.12 -X faulthandler tests/run.py
-          PYTHONPATH="$PWD/src:$PWD" PYTHONUNBUFFERED=1 prove --exec 'python3.12 -X faulthandler' t/*.py
+          python3.12 -m venv /tmp/pyperl-venv
+          source /tmp/pyperl-venv/bin/activate
+          python -m pip install .
+          python -X faulthandler tests/run.py
+          PYTHONPATH="$PWD" PYTHONUNBUFFERED=1 prove --exec 'python -X faulthandler' t/*.py

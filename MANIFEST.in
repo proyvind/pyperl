@@ -1,11 +1,10 @@
-include pyproject.toml VERSION LICENSE README.md CHANGELOG
+include pyproject.toml LICENSE README.md CHANGELOG
 recursive-include licenses *
 recursive-include src/native *.c *.h *.xs typemap
-include src/_pyperl_async.py
 include Python-Object/Makefile.PL
 recursive-include Python-Object/lib *.pm
-recursive-include docs *
-recursive-include tests *.py *.c
+include docs/perlmodule.pod docs/TODO
+recursive-include tests *.py
 recursive-include t *.py *.pm
 include tools/*.py tools/*.pl
 global-exclude *.py[cod]

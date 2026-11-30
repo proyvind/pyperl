@@ -1,10 +1,9 @@
 #!/usr/bin/env python
 
 import unittest
-from tests.compat import Case
 import perl
 
-class TestPyPerlEval(Case):
+class TestPyPerlEval(unittest.TestCase):
 
     def test_eval(self):
         self.assertEqual(perl.eval("""

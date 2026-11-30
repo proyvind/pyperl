@@ -9,7 +9,7 @@ as it see fit.
 Build and test
 --------------
 
-PyPerl supports CPython 3.0 through 3.15.2. Build against the headers
+PyPerl supports CPython 3.10 through 3.15.2. Build against the headers
 for the interpreter that will load the extension, with a C11 compiler
 and a Perl 5 installation providing development headers and shared libperl.
 Tested Perl versions include 5.26.3, 5.32.1, 5.40 and 5.44.
@@ -29,10 +29,6 @@ Install from the project directory with:
 
     python -m pip install .
 
-On historical Python versions without a compatible pip and build backend,
-unpack the source distribution and run `python setup.py install`. Python's
-standard distutils can build the extension on those versions.
-
 For local development, build the extension and run both suites:
 
     python setup.py build_ext --inplace
@@ -44,10 +40,9 @@ allow for worker threads and subprocesses. The default is 120.
 
 Plain calls, callbacks, Perl references, context selection, Unicode and
 the database adapters are available throughout the range. Python::await
-can drive asyncio futures from Python 3.4. Async iteration and async
-context managers require Python 3.5. On Python 3.7 and later,
-perl.byte_strings() follows contextvars propagation to new tasks.
-On earlier asyncio versions the setting is local to the active task.
+drives asyncio futures and coroutines. Async iteration and async context
+managers work throughout the supported range. The setting chosen with
+perl.byte_strings() follows the current context across asynchronous tasks.
 
 By default all Python threads share a single Perl interpreter. Use
 PYPERL_MULTI_PERL=1 when building to give each thread its own interpreter.
@@ -114,6 +109,6 @@ Perl ABI or the optional build modes. Distribute such wheels only to matching
 runtimes. Build release artifacts from a clean checkout.
 
 Installing the wheel also installs `perlsh`, an interactive Perl prompt
-hosted by Python. Run `python -m perlsh` on legacy source installations.
+hosted by Python. It is also available through `python -m perlsh`.
 
 The distribution includes the original license notice and both license texts.

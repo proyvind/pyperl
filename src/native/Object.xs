@@ -86,7 +86,6 @@ item_key(pTHX_ PyObject *owner, SV *key)
 static int
 ensure_builtins(PyObject *globals)
 {
-#if PY_VERSION_HEX >= 0x03040000
     PyObject *key = PyUnicode_FromString("__builtins__");
     if (!key)
         return -1;
@@ -97,11 +96,6 @@ ensure_builtins(PyObject *globals)
 #endif
     Py_DECREF(key);
     return status;
-#else
-    if (PyDict_GetItemString(globals, "__builtins__"))
-        return 0;
-    return PyDict_SetItemString(globals, "__builtins__", PyEval_GetBuiltins());
-#endif
 }
 
 

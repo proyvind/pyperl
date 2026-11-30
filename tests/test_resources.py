@@ -1,11 +1,10 @@
 import tempfile
 import unittest
-from tests.compat import Case
 
 import perl
 
 
-class ResourceInterop(Case):
+class ResourceInterop(unittest.TestCase):
     def test_python_stream_and_perl_handle_have_independent_lifetimes(self):
         with tempfile.TemporaryFile("w+b", 0) as stream:
             stream.write(b"\x00\xffabc")

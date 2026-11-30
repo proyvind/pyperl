@@ -1,22 +1,24 @@
 [build-system]
-requires = [
-    "setuptools>=77.0.3; python_version >= '3.9'",
-    "setuptools>=40.8,<61; python_version < '3.9'",
-    "wheel; python_version < '3.9'",
-]
+requires = ["setuptools>=77.0.3"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "pyperl"
-dynamic = ["version"]
+version = "1.0.1"
 description = "Embed Perl in CPython and call Python from Perl"
 readme = "README.md"
-requires-python = ">=3.0"
+requires-python = ">=3.10"
 authors = [{name = "ActiveState"}]
 license = "Artistic-1.0-Perl OR GPL-1.0-or-later"
 license-files = ["LICENSE", "licenses/*"]
 classifiers = [
-    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Programming Language :: Python :: 3.15",
     "Programming Language :: Python :: Implementation :: CPython",
     "Programming Language :: Perl",
     "Programming Language :: C",
@@ -29,5 +31,7 @@ Issues = "https://github.com/proyvind/pyperl/issues"
 [project.scripts]
 perlsh = "perlsh:main"
 
-[tool.setuptools.dynamic]
-version = {file = "VERSION"}
+[tool.setuptools]
+package-dir = {"" = "src"}
+packages = []
+py-modules = ["perl", "_pyperl_bootstrap", "dbi", "dbi2", "perlpickle", "perlmod", "perlsh"]

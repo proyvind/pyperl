@@ -42,7 +42,7 @@ owned_by(PySVRV *self, refcounted_perl *my_perl)
 
 
 
-#else /* MULTI_PERL */
+#else
 
 #define CHECK_OWNED     /* empty */
 #define CHECK_OWNED_PY  /* empty */
@@ -1365,20 +1365,8 @@ pysvrv_ass_slice(PySVRV *self, PyObject *slice, PyObject *value)
     return status;
 }
 
-#if PY_VERSION_HEX < 0x030A0000
-static PyObject *
-reference_new(PyTypeObject *type, PyObject *args, PyObject *kwargs)
-{
-    PyErr_SetString(PyExc_TypeError, "Perl references are created by the bridge");
-    return NULL;
-}
-#endif
 
-#if PY_VERSION_HEX >= 0x03030000
 static PyType_Slot reference_slots[] = {
-#if PY_VERSION_HEX < 0x030A0000
-    {Py_tp_new, reference_new},
-#endif
     {Py_tp_dealloc, pysvrv_dealloc},
     {Py_tp_repr, pysvrv_repr},
     {Py_tp_call, pysvrv_call},
@@ -1403,61 +1391,11 @@ pyperl_reference_type(PyObject *module)
     static PyType_Spec spec = {
         .name = "perl.Reference",
         .basicsize = sizeof(PySVRV),
-        .flags = Py_TPFLAGS_DEFAULT
-#ifdef Py_TPFLAGS_DISALLOW_INSTANTIATION
-                 | Py_TPFLAGS_IMMUTABLETYPE | Py_TPFLAGS_DISALLOW_INSTANTIATION
-#endif
-                 ,
+        .flags = Py_TPFLAGS_DEFAULT | Py_TPFLAGS_IMMUTABLETYPE | Py_TPFLAGS_DISALLOW_INSTANTIATION,
         .slots = reference_slots,
     };
-#if PY_VERSION_HEX >= 0x03090000
     return PyType_FromModuleAndSpec(module, &spec, NULL);
-#else
-    return PyType_FromSpec(&spec);
-#endif
 }
-#else
-PyObject *
-pyperl_reference_type(PyObject *module)
-{
-    PyHeapTypeObject *heap = (PyHeapTypeObject *)PyType_Type.tp_alloc(&PyType_Type, 0);
-    if (!heap)
-        return NULL;
-    PyTypeObject *type = &heap->ht_type;
-    heap->ht_name = PyUnicode_FromString("Reference");
-    if (!heap->ht_name) {
-        Py_DECREF(type);
-        return NULL;
-    }
-    type->tp_name = "perl.Reference";
-    type->tp_flags = Py_TPFLAGS_DEFAULT | Py_TPFLAGS_HEAPTYPE;
-    type->tp_basicsize = sizeof(PySVRV);
-    type->tp_as_number = &heap->as_number;
-    type->tp_as_mapping = &heap->as_mapping;
-    type->tp_as_sequence = &heap->as_sequence;
-    type->tp_new = reference_new;
-    type->tp_dealloc = (destructor)pysvrv_dealloc;
-    type->tp_repr = (reprfunc)pysvrv_repr;
-    type->tp_call = (ternaryfunc)pysvrv_call;
-    type->tp_iter = pysvrv_iter;
-    type->tp_getattro = (getattrofunc)pysvrv_getattro;
-    type->tp_setattro = (setattrofunc)pysvrv_setattro;
-    heap->as_number.nb_bool = (inquiry)pysvrv_bool;
-    heap->as_mapping.mp_length = (lenfunc)pysvrv_length;
-    heap->as_mapping.mp_subscript = (binaryfunc)pysvrv_subscript;
-    heap->as_mapping.mp_ass_subscript = (objobjargproc)pysvrv_ass_sub;
-    heap->as_sequence.sq_length = (lenfunc)pysvrv_length;
-    heap->as_sequence.sq_concat = (binaryfunc)pysvrv_concat;
-    heap->as_sequence.sq_repeat = (ssizeargfunc)pysvrv_repeat;
-    heap->as_sequence.sq_item = (ssizeargfunc)pysvrv_item;
-    heap->as_sequence.sq_contains = (objobjproc)pysvrv_contains;
-    if (PyType_Ready(type) < 0) {
-        Py_DECREF(type);
-        return NULL;
-    }
-    return (PyObject *)type;
-}
-#endif
 
 #ifdef __cplusplus
 }

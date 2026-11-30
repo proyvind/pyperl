@@ -3,7 +3,6 @@ import os
 import unittest
 
 import perl
-from tests.compat import Case
 from tests.thread_helpers import start, temporary_directory
 
 
@@ -11,7 +10,7 @@ def import_module(name):
     return __import__(name, fromlist=["__name__"])
 
 
-class PerlPackageImports(Case):
+class PerlPackageImports(unittest.TestCase):
     def test_imported_function_uses_callers_interpreter(self):
         from perlmod.Digest.MD5 import md5_hex
 

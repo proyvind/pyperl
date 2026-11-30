@@ -68,16 +68,8 @@ Python import syntax preserves Perl package capitalization:
 import sys
 import types
 
-try:
-    from importlib.util import spec_from_loader
-except ImportError:
-    spec_from_loader = None
-
-try:
-    from builtins import ModuleNotFoundError
-except ImportError:
-    ModuleNotFoundError = ImportError
-
+from builtins import ModuleNotFoundError
+from importlib.util import spec_from_loader
 
 
 class PerlClass:
@@ -164,35 +156,15 @@ class _ImportedPerlPackage(types.ModuleType):
 class _PerlPackageFinder:
     """Expose Perl packages only below the perlmod namespace."""
 
-    def find_module(self, fullname, path=None):
+    def find_spec(self, fullname, path=None, target=None):
         parts = fullname.split(".")
         if (len(parts) > 1 and parts[0] == "perlmod"
                 and all(part.isidentifier() for part in parts[1:])):
-            return self
-        return None
-
-    def find_spec(self, fullname, path=None, target=None):
-        if self.find_module(fullname, path) is not None:
             return spec_from_loader(fullname, self, is_package=True)
         return None
 
     def create_module(self, spec):
         return _ImportedPerlPackage(spec.name)
-
-    def load_module(self, fullname):
-        if fullname in sys.modules:
-            return sys.modules[fullname]
-        module = _ImportedPerlPackage(fullname)
-        module.__loader__ = self
-        module.__package__ = fullname
-        module.__path__ = []
-        sys.modules[fullname] = module
-        try:
-            self.exec_module(module)
-        except BaseException:
-            del sys.modules[fullname]
-            raise
-        return module
 
     def exec_module(self, module):
         import perl

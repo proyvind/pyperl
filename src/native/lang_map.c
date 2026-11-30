@@ -111,14 +111,8 @@ scalar_string(SV *value)
     const char *text = SvPV(value, length);
     if (!SvUTF8(value)) {
         PyObject *mode;
-#if PY_VERSION_HEX >= 0x03070000
         if (PyContextVar_Get(pyperl_state()->binary_strings, Py_False, &mode) < 0)
             return NULL;
-#else
-        mode = PyObject_CallMethod(pyperl_state()->binary_strings, "get", NULL);
-        if (!mode)
-            return NULL;
-#endif
         bool binary = mode == Py_True;
         Py_DECREF(mode);
         if (binary)

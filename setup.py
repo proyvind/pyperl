@@ -8,36 +8,13 @@ import shlex
 import shutil
 import subprocess
 import sys
-try:
-    import sysconfig
-except ImportError:
-    from distutils import sysconfig
+import sysconfig
 
-try:
-    from setuptools import Extension, setup
-    from setuptools.command.build_ext import build_ext
-    import setuptools
-    setuptools_version = int(setuptools.__version__.split(".")[0])
-    modern_metadata = setuptools_version >= 77
-    metadata = {} if modern_metadata else {
-        "python_requires": ">=3.0",
-        "entry_points": {"console_scripts": ["perlsh = perlsh:main"]},
-    }
-    if 61 <= setuptools_version < 77:
-        class LegacyDistribution(setuptools.Distribution):
-            """Use setup.py metadata with backends predating SPDX expressions."""
-            def parse_config_files(self, filenames=None, ignore_option_errors=False):
-                if filenames is None:
-                    filenames = self.find_config_files()
-                configs = [name for name in filenames if not str(name).endswith(".toml")]
-                super().parse_config_files(configs, ignore_option_errors)
+if sys.version_info < (3, 10):
+    raise RuntimeError("PyPerl requires CPython 3.10 or newer")
 
-        metadata["distclass"] = LegacyDistribution
-except ImportError:
-    from distutils.core import Extension, setup
-    from distutils.command.build_ext import build_ext
-    metadata = {}
-    modern_metadata = False
+from setuptools import Extension, setup
+from setuptools.command.build_ext import build_ext
 
 
 ROOT = dirname(abspath(__file__))
@@ -49,11 +26,9 @@ BOOT_FROM_PERL = os.environ.get("PYPERL_BOOT_FROM_PERL") == "1" or isfile(join(R
 
 
 def perl_output(*arguments):
-    process = subprocess.Popen([PERL] + list(arguments), stdout=subprocess.PIPE)
-    output = process.communicate()[0]
-    if process.returncode:
-        raise subprocess.CalledProcessError(process.returncode, process.args if hasattr(process, "args") else PERL)
-    return output.decode(sys.getfilesystemencoding() or "utf-8")
+    return subprocess.check_output([PERL, *arguments], text=True,
+                                   encoding=sys.getfilesystemencoding())
+
 
 
 compile_flags = shlex.split(perl_output("-MExtUtils::Embed", "-e", "ccopts"))
@@ -182,17 +157,4 @@ class BuildExt(build_ext):
         return outputs
 
 
-modules = ["perl", "_pyperl_bootstrap", "dbi", "dbi2", "perlpickle", "perlmod", "perlsh"]
-if sys.version_info >= (3, 5):
-    modules.append("_pyperl_async")
-
-if not modern_metadata:
-    # distutils predates pyproject.toml. Preserve its source installation path.
-    with open(join(ROOT, "VERSION")) as stream:
-        version = stream.read().strip()
-    metadata.update(name="pyperl", version=version, description="Embed Perl in CPython and call Python from Perl",
-                    url="https://github.com/proyvind/pyperl", author="ActiveState",
-                    license="Artistic-1.0-Perl OR GPL-1.0-or-later")
-
-setup(package_dir={"": "src"}, packages=[], py_modules=modules, ext_modules=[native],
-      cmdclass={"build_ext": BuildExt}, **metadata)
+setup(ext_modules=[native], cmdclass={"build_ext": BuildExt})
