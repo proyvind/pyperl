@@ -96,11 +96,11 @@ class PerlClass:
             name = self.name + "::" + name
         return PerlClass(name)
 
-    def __call__(self, *args):
+    def __call__(self, *args, **kwargs):
         import perl
         name = self.name
         perl_require(self.module)
-        return perl.callm(*(self.ctor, name) + args)
+        return perl.callm(self.ctor, name, *args, **kwargs)
 
 class PerlModule:
     def __init__(self, name, __wantarray__ = 0):
@@ -141,6 +141,27 @@ def perl_require(module):
     return perl.require(module)
 
 
+class _ImportedPerlPackage(types.ModuleType):
+    def __getattr__(self, attribute):
+        name = self.__dict__.get("__perl_package__")
+        if not name or attribute.startswith("__") or not attribute.isidentifier():
+            raise AttributeError(attribute)
+        import perl
+        perl_require(name)
+        subroutine = name + "::" + attribute
+        if not perl.defined(subroutine):
+            raise AttributeError("%s has no subroutine %r" % (name, attribute))
+
+        def invoke(*args, **kwargs):
+            # An imported callable may be passed to a different Perl worker.
+            perl_require(name)
+            return perl.call(subroutine, *args, **kwargs)
+
+        invoke.__name__ = invoke.__qualname__ = attribute
+        invoke.__module__ = self.__name__
+        return invoke
+
+
 class _PerlPackageFinder:
     """Expose Perl packages only below the perlmod namespace."""
 
@@ -155,12 +176,12 @@ class _PerlPackageFinder:
         return None
 
     def create_module(self, spec):
-        return None
+        return _ImportedPerlPackage(spec.name)
 
     def load_module(self, fullname):
         if fullname in sys.modules:
             return sys.modules[fullname]
-        module = types.ModuleType(fullname)
+        module = _ImportedPerlPackage(fullname)
         module.__loader__ = self
         module.__package__ = fullname
         module.__path__ = []
@@ -187,24 +208,7 @@ class _PerlPackageFinder:
             failure.name = module.__name__
             raise failure
 
-        def lookup(attribute):
-            if not loaded or attribute.startswith("__") or not attribute.isidentifier():
-                raise AttributeError(attribute)
-            perl_require(name)
-            subroutine = name + "::" + attribute
-            if not perl.defined(subroutine):
-                raise AttributeError("%s has no subroutine %r" % (name, attribute))
-
-            def invoke(*args, **kwargs):
-                # Imported functions can be called from another MULTI_PERL thread.
-                perl_require(name)
-                return perl.call(subroutine, *args, **kwargs)
-
-            invoke.__name__ = invoke.__qualname__ = attribute
-            invoke.__module__ = module.__name__
-            return invoke
-
-        module.__getattr__ = lookup
+        module.__perl_package__ = name if loaded else None
         exports = "@" + name + "::EXPORT"
         module.__all__ = []
         if loaded and perl.defined(exports):
@@ -215,16 +219,6 @@ class _PerlPackageFinder:
                     symbol = item[1:] if item.startswith("&") else item
                     if symbol.isidentifier():
                         module.__all__.append(symbol)
-        if sys.version_info < (3, 7):
-            # Older module objects do not consult module-level __getattr__.
-            # Materialize the package's defined subroutines at import time.
-            if loaded:
-                for symbol in perl.get_ref("%" + name + "::").keys():
-                    if isinstance(symbol, bytes):
-                        symbol = symbol.decode("ascii", "replace")
-                    if symbol.isidentifier() and not symbol.startswith("__") and perl.defined(name + "::" + symbol):
-                        setattr(module, symbol, lookup(symbol))
-
 
 
 # importlib searches this module for subpackages after it has been imported.
