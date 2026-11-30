@@ -1,6 +1,5 @@
 """Both workers must make progress while the other worker is executing Perl."""
-from tests.thread_helpers import start, tap
-from tests.thread_helpers import temporary_directory
+from tests.thread_helpers import TEST_TIMEOUT, start, tap, temporary_directory
 import os
 
 import perl
@@ -16,13 +15,13 @@ def rendezvous(directory, worker):
     meet = perl.eval(r"""
         use Time::HiRes qw(time sleep);
         sub {
-            my ($dir, $worker) = @_;
+            my ($dir, $worker, $timeout) = @_;
             my $peer = 1 - $worker;
             my @seen;
             for my $step (1..5) {
                 open my $marker, '>', "$dir/$worker-$step" or die $!;
                 close $marker or die $!;
-                my $deadline = time() + 120;
+                my $deadline = time() + $timeout;
                 until (-e "$dir/$peer-$step") {
                     die "worker $peer did not reach step $step" if time() >= $deadline;
                     sleep(0.01);
@@ -32,7 +31,7 @@ def rendezvous(directory, worker):
             return \@seen;
         }
     """)
-    return list(meet(directory, worker))
+    return list(meet(directory, worker, TEST_TIMEOUT))
 
 
 with temporary_directory() as directory:

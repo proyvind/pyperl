@@ -3,7 +3,7 @@ import threading
 import unittest
 from tests.compat import Case
 import weakref
-from tests.thread_helpers import start
+from tests.thread_helpers import TEST_TIMEOUT, start
 
 import perl
 import perlpickle  # Registers the reducer for Perl references.
@@ -155,7 +155,7 @@ class TestBridge(Case):
         ready = threading.Event()
 
         def exercise(label):
-            ready.wait(120)
+            ready.wait(TEST_TIMEOUT)
             for count in range(100):
                 method.__methodname__ = label
                 method.__wantarray__ = bool(count % 2)
@@ -194,7 +194,7 @@ class TestBridge(Case):
         ready = threading.Event()
 
         def compute(index):
-            ready.wait(120)
+            ready.wait(TEST_TIMEOUT)
             assert ready.is_set()
             callback = perl.eval("sub { $_[0]->($_[1]) + 1 }")
             add_two = perl.eval("sub { $_[0] + 2 }")
@@ -223,7 +223,7 @@ class TestBridge(Case):
             self.assertIsNotNone(ref())
             perl.eval("undef $main::worker_payload")
         # Older threading.Thread.join can return before C thread-state cleanup.
-        released.wait(10)
+        released.wait(TEST_TIMEOUT)
         self.assertTrue(released.is_set())
         self.assertIsNone(ref())
 

@@ -1,6 +1,6 @@
 import os
 import subprocess
-from tests.thread_helpers import temporary_directory
+from tests.thread_helpers import TEST_TIMEOUT, temporary_directory
 import threading
 import unittest
 from tests.compat import Case, skip_if
@@ -24,6 +24,7 @@ eval { Python::eval("1", "invalid globals") };
 die "invalid globals accepted" unless $@;
 Python::exec(q{
 import atexit
+import os
 import threading
 import math
 import perl
@@ -33,7 +34,7 @@ assert perl.call("main::twice", 21) == 42
 out = []
 worker = threading.Thread(target=lambda: out.append(perl.eval("6 * 7")))
 worker.start()
-worker.join(120)
+worker.join(int(os.environ["PYPERL_TEST_TIMEOUT"]))
 assert out == [42]
 atexit.register(lambda: print("shutdown", perl.call("main::twice", 3)))
 print("python", math.factorial(4))
@@ -41,14 +42,14 @@ print("python", math.factorial(4))
 die "wrong result" unless Python::eval("40 + 2") == 42;
 """
         with temporary_directory() as directory:
-            env = dict(os.environ, PERL_DESTRUCT_LEVEL="2")
+            env = dict(os.environ, PERL_DESTRUCT_LEVEL="2", PYPERL_TEST_TIMEOUT=str(TEST_TIMEOUT))
             env.pop("PYTHONPATH", None)
             process = subprocess.Popen(
                 [os.environ.get("PERL", "perl"), "-I" + perl_library, "-e", source],
                 cwd=directory, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                 universal_newlines=True,
             )
-            timer = threading.Timer(120, process.kill)
+            timer = threading.Timer(TEST_TIMEOUT, process.kill)
             timer.start()
             try:
                 stdout, stderr = process.communicate()
