@@ -99,6 +99,9 @@ Perl's DBI and a driver for the chosen database. With DBI and
 DBD::SQLite installed, python tools/check_dbi.py runs the adapter integration
 tests against an in-memory database. The unittest suite also runs these
 tests when both Perl modules are available.
+With DBD::SQLite, `dbi2` reports `None` for the optional `null_ok` field
+in `cursor.description`. The driver can fail while looking up this field
+for a result column computed by an expression.
 
 ## Building distributions
 

@@ -5,7 +5,9 @@ SSize_t try_array_len(AV *av);
 int try_array_fetch(AV *av, SSize_t index, SV **item);
 int try_array_store(AV *av, SSize_t index, SV *value);
 int try_array_splice(AV *av, SSize_t start, SSize_t removed, AV *replacement);
-int try_hash_entries(HV *hv, bool values, AV **items);
+typedef enum { HASH_KEYS, HASH_VALUES, HASH_ITEMS } HashProjection;
+
+int try_hash_entries(HV *hv, HashProjection projection, AV **items);
 SSize_t try_hash_len(HV *hv);
 int try_hash_fetch(HV *hv, SV *key, SV **item);
 int try_hash_store(HV *hv, SV *key, SV *value);

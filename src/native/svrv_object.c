@@ -296,27 +296,29 @@ pysvrv_has_key(PySVRV *self, PyObject *args)
 }
 
 static PyObject *
-do_hash_kv(HV *hv, bool do_keys, bool do_values)
+hash_list(PySVRV *self, HashProjection projection)
 {
     AV *entries;
     PyObject *result = NULL;
     dCTXP;
 
+    CHECK_OWNED_PY;
+    SET_CUR_PERL;
     ENTER_PERL;
-    if (try_hash_entries(hv, do_values, &entries) == 0) {
+    if (try_hash_entries((HV *)SvRV(self->rv), projection, &entries) == 0) {
+        SSize_t stride = projection == HASH_ITEMS ? 2 : 1;
+        SSize_t count = av_count(entries) / stride;
         PYTHON_LOCK;
-        SSize_t count = av_count(entries) / 2;
         result = PyList_New(count);
         for (SSize_t i = 0; result && i < count; i++) {
-            PyObject *key = do_keys ? sv2pyo(*av_fetch(entries, 2 * i, 0)) : NULL;
-            PyObject *value = do_values ? sv2pyo(*av_fetch(entries, 2 * i + 1, 0)) : NULL;
-            PyObject *item;
-            if (do_keys && do_values)
-                item = key && value ? PyTuple_Pack(2, key, value) : NULL;
-            else
-                item = Py_XNewRef(do_keys ? key : value);
-            Py_XDECREF(key);
-            Py_XDECREF(value);
+            PyObject *item = sv2pyo(*av_fetch(entries, stride * i, 0));
+            if (item && projection == HASH_ITEMS) {
+                PyObject *key = item;
+                PyObject *value = sv2pyo(*av_fetch(entries, stride * i + 1, 0));
+                item = value ? PyTuple_Pack(2, key, value) : NULL;
+                Py_DECREF(key);
+                Py_XDECREF(value);
+            }
             if (item)
                 PyList_SET_ITEM(result, i, item);
             else
@@ -329,39 +331,22 @@ do_hash_kv(HV *hv, bool do_keys, bool do_values)
     return result;
 }
 
-static PyObject*
-pysvrv_keys(PySVRV *self, PyObject *args)
+static PyObject *
+pysvrv_keys(PySVRV *self, PyObject *ignored)
 {
-    dCTXP;
-    SET_CUR_PERL;
-    CHECK_OWNED_PY;
-
-    ASSERT_LOCK_PYTHON;
-    assert(self->kind == SVt_PVHV);
-    return do_hash_kv((HV*)SvRV(self->rv), TRUE, FALSE);
+    return hash_list(self, HASH_KEYS);
 }
 
-static PyObject*
-pysvrv_values(PySVRV *self, PyObject *args)
-{ 
-    dCTXP;
-    SET_CUR_PERL;
-    CHECK_OWNED_PY;
-
-    ASSERT_LOCK_PYTHON;
-    assert(self->kind == SVt_PVHV);
-    return do_hash_kv((HV*)SvRV(self->rv), FALSE, TRUE);
+static PyObject *
+pysvrv_values(PySVRV *self, PyObject *ignored)
+{
+    return hash_list(self, HASH_VALUES);
 }
 
-static PyObject*
-pysvrv_items(PySVRV *self, PyObject *args)
+static PyObject *
+pysvrv_items(PySVRV *self, PyObject *ignored)
 {
-    dCTXP;
-    CHECK_OWNED_PY;
-    SET_CUR_PERL;
-    ASSERT_LOCK_PYTHON;
-    assert(self->kind == SVt_PVHV);
-    return do_hash_kv((HV*)SvRV(self->rv), TRUE, TRUE);
+    return hash_list(self, HASH_ITEMS);
 }
 
 static int pysvrv_ass_sub(PySVRV *, PyObject *, PyObject *);
@@ -428,7 +413,7 @@ pysvrv_copy(PySVRV *self, PyObject *args)
     CHECK_OWNED_PY;
     ENTER_PERL;
     SET_CUR_PERL;
-    if (try_hash_entries((HV *)SvRV(self->rv), true, &entries) == 0) {
+    if (try_hash_entries((HV *)SvRV(self->rv), HASH_ITEMS, &entries) == 0) {
         HV *copy = newHV();
         SSize_t count = av_count(entries);
         for (SSize_t i = 0; i < count; i += 2) {
@@ -1150,20 +1135,17 @@ static PyObject *
 pysvrv_iter(PyObject *object)
 {
     PySVRV *self = (PySVRV *)object;
-    dCTXP;
-    CHECK_OWNED_PY;
-    SET_CUR_PERL;
-    SV *value = SvRV(self->rv);
-    if (self->kind == SVt_PVAV)
-        return PySeqIter_New(object);
     if (self->kind == SVt_PVHV) {
-        PyObject *keys = do_hash_kv((HV *)value, true, false);
+        PyObject *keys = hash_list(self, HASH_KEYS);
         if (!keys)
             return NULL;
         PyObject *iter = PyObject_GetIter(keys);
         Py_DECREF(keys);
         return iter;
     }
+    CHECK_OWNED_PY;
+    if (self->kind == SVt_PVAV)
+        return PySeqIter_New(object);
     PyErr_SetString(PyExc_TypeError, "Perl reference is not iterable");
     return NULL;
 }

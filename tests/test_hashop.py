@@ -54,6 +54,40 @@ class TestPyPerlHashOp(unittest.TestCase):
         self.assertCountEqual(self.h.values(), [21, 42])
         self.assertEqual(dict(self.h.items()), {"bar": 21, "foo": 42})
 
+    def test_tied_hash_projections_and_length(self):
+        mapping = perl.eval(r"""
+            package PyPerlHashProjection;
+            our ($fetches, $fail);
+            sub TIEHASH { bless {}, shift }
+            sub FIRSTKEY { "first" }
+            sub NEXTKEY {
+                die "iteration failed" if $fail;
+                return $_[1] eq "first" ? "last" : undef;
+            }
+            sub FETCH { ++$fetches; return $_[1] eq "first" ? undef : 42 }
+            package main;
+            tie my %hash, 'PyPerlHashProjection';
+            \%hash
+        """)
+        fetches = perl.get_ref("$PyPerlHashProjection::fetches")
+        fail = perl.get_ref("$PyPerlHashProjection::fail")
+        fetches.__value__ = 0
+        self.assertEqual(len(mapping), 2)
+        self.assertEqual(mapping.keys(), ["first", "last"])
+        self.assertEqual(list(iter(mapping)), ["first", "last"])
+        self.assertEqual(fetches.__value__, 0)
+        self.assertEqual(mapping.values(), [None, 42])
+        self.assertEqual(mapping.items(), [("first", None), ("last", 42)])
+        self.assertEqual(dict(mapping.copy().items()), {"first": None, "last": 42})
+        self.assertEqual(fetches.__value__, 6)
+        fail.__value__ = 1
+        with self.assertRaisesRegex(perl.PerlError, "iteration failed"):
+            len(mapping)
+        with self.assertRaisesRegex(perl.PerlError, "iteration failed"):
+            mapping.items()
+        fail.__value__ = 0
+        self.assertEqual(len(mapping), 2)
+
     def test_hash_has_key(self):
         self.h["bar"] = 21
 
