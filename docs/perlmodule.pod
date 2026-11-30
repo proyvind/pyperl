@@ -260,8 +260,7 @@ value.
 
 =back
 
-A perl array wrapped up as a C<perl ref object> support the following
-methods and operators that make it compatible with python lists:
+A wrapped Perl array supports these Python list methods and operators:
 
 =over
 
@@ -272,12 +271,12 @@ push(@array, $object)
 
 =item array.insert(index, object)
 
-Insert a new element at the indicated position in the array.  Similar
-to perl's splice(@array, $index, 0, $object)
+Insert before the indicated index. Positions outside the array are clamped
+to its beginning or end, as with a Python list.
 
-=item array.extend(seqence)
+=item array.extend(sequence)
 
-Appends the elements a the sequence to the end of the array.  Same as
+Append the elements of the sequence to the end of the array.  Same as
 perl's push(@array, @sequence)
 
 =item array.pop()
@@ -292,27 +291,27 @@ returns it.  Same as perl's splice(@array, $index, 1)
 
 =item array.remove(object)
 
-Searches for the given object in the array and removes first occurence
+Searches for the given object in the array and removes first occurrence
 if found. Raises an exception if no matching element is found.
 
 =item array.index(object)
 
 Searches for the given object in the array and returns the index to
-the first occurence found.  Raises an exception if no matching element is
-found.s
+the first occurrence found.  Raises an exception if no matching element is
+found.
 
 =item array.count(object)
 
-Returns the number of occurences of the given object in the array.
+Returns the number of occurrences of the given object in the array.
 Similar to perl's scalar(grep $_ eq $object, @array).
 
 =item array.reverse()
 
 Reverse sequence of the elements of the array in-place.  Return None.
 
-=item array.sort()
+=item array.sort(*, key=None, reverse=False)
 
-I<Not implemented yet.>
+Sort in place using Python list ordering. Return None.
 
 =item array[i]
 

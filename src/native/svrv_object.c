@@ -243,6 +243,8 @@ hash_key_check(PyObject *key)
     return 1;
 }
 
+static Py_ssize_t array_find(AV *, PyObject *, bool);
+
 static int
 pysvrv_contains(PySVRV *self, PyObject *key)
 {
@@ -253,20 +255,10 @@ pysvrv_contains(PySVRV *self, PyObject *key)
     SET_CUR_PERL;
     value = SvRV(self->rv);
     if (self->kind == SVt_PVAV) {
-        for (Py_ssize_t index = 0;; index++) {
-            PyObject *item = PySequence_GetItem((PyObject *)self, index);
-            int equal;
-            if (!item) {
-                if (!PyErr_ExceptionMatches(PyExc_IndexError))
-                    return -1;
-                PyErr_Clear();
-                return 0;
-            }
-            equal = PyObject_RichCompareBool(item, key, Py_EQ);
-            Py_DECREF(item);
-            if (equal)
-                return equal;
-        }
+        Py_ssize_t index = array_find((AV *)value, key, false);
+        if (index >= 0)
+            return 1;
+        return PyErr_Occurred() ? -1 : 0;
     }
     if (self->kind != SVt_PVHV) {
         PyErr_SetString(PyExc_TypeError, "Perl reference is not a collection");
@@ -469,44 +461,48 @@ pysvrv_get(PySVRV *self, PyObject *args)
     return hash_get((HV *)SvRV(self->rv), key, fallback);
 }
 
+/* NULL without an exception denotes an out-of-bounds index. */
 static PyObject *
-array_item(AV *av, Py_ssize_t index)
+array_lookup(AV *array, Py_ssize_t index)
 {
-    SV *value = NULL;
-    PyObject *item = NULL;
     dCTXP;
-
-    ENTER_PERL;
+    PERL_LOCK;
     SET_CUR_PERL;
-    SSize_t size = try_array_len(av);
-    if (size >= 0) {
-        if (index < 0)
-            index += size;
-        if (index >= 0 && index < size && try_array_fetch(av, index, &value) == 0) {
-            PYTHON_LOCK;
-            item = value ? sv2pyo(value) : Py_NewRef(Py_None);
-            PYTHON_UNLOCK;
-            SvREFCNT_dec(value);
-        }
+    SSize_t size;
+    if (SvMAGICAL((SV *)array)) {
+        PYTHON_UNLOCK;
+        size = try_array_len(array);
+        PYTHON_LOCK;
+    } else {
+        size = av_count(array);
     }
+    if (size >= 0 && index < 0)
+        index += size;
+    PyObject *item = index >= 0 && index < size ? pyperl_array_value(array, index) : NULL;
+    PERL_UNLOCK;
+    return item;
+}
 
-    ENTER_PYTHON;
+static PyObject *
+array_item(AV *array, Py_ssize_t index)
+{
+    PyObject *item = array_lookup(array, index);
     if (!item && !PyErr_Occurred())
         PyErr_SetString(PyExc_IndexError, "perl array index out of range");
     return item;
 }
 
-
 static int
 mutate_array(PySVRV *self, Py_ssize_t offset, Py_ssize_t remove,
-             PyObject *items, bool append)
+             PyObject *items)
 {
     dCTXP;
     PERL_LOCK;
     SET_CUR_PERL;
     AV *av = (AV *)SvRV(self->rv);
-    AV *replacement = newAV();
+    AV *replacement = NULL;
     if (items) {
+        replacement = newAV();
         for (Py_ssize_t i = 0; i < PyTuple_GET_SIZE(items); i++)
             av_push(replacement, pyo2sv(PyTuple_GET_ITEM(items, i)));
     }
@@ -514,17 +510,17 @@ mutate_array(PySVRV *self, Py_ssize_t offset, Py_ssize_t remove,
     SSize_t size = try_array_len(av);
     int status = -1;
     if (size >= 0) {
-        if (append)
-            offset = size;
         if (offset < 0)
             offset += size;
-        if (offset < 0 || offset > size || (offset == size && remove)) {
+        if (remove == 1 && (offset < 0 || offset >= size)) {
             PYTHON_LOCK;
             PyErr_SetString(PyExc_IndexError, "perl array index out of range");
             PYTHON_UNLOCK;
         }
-        else
-            status = try_array_splice(av, offset, remove, replacement);
+        else {
+            offset = Py_MIN(Py_MAX(offset, 0), size);
+            status = try_array_splice(av, offset, Py_MIN(remove, size - offset), replacement);
+        }
     }
     SvREFCNT_dec((SV *)replacement);
     ENTER_PYTHON;
@@ -539,7 +535,7 @@ pysvrv_append(PySVRV *self, PyObject *value)
     PyObject *items = PyTuple_Pack(1, value);
     if (!items)
         return NULL;
-    int status = mutate_array(self, 0, 0, items, true);
+    int status = mutate_array(self, PY_SSIZE_T_MAX, 0, items);
     Py_DECREF(items);
     return status < 0 ? NULL : Py_NewRef(Py_None);
 }
@@ -558,7 +554,7 @@ pysvrv_insert(PySVRV *self, PyObject *args)
     items = PyTuple_Pack(1, value);
     if (!items)
         return NULL;
-    int status = mutate_array(self, index, 0, items, false);
+    int status = mutate_array(self, index, 0, items);
     Py_DECREF(items);
     return status < 0 ? NULL : Py_NewRef(Py_None);
 }
@@ -576,7 +572,7 @@ pysvrv_extend(PySVRV *self, PyObject *args)
     items = PySequence_Tuple(sequence);
     if (!items)
         return NULL;
-    int status = mutate_array(self, 0, 0, items, true);
+    int status = mutate_array(self, PY_SSIZE_T_MAX, 0, items);
     Py_DECREF(items);
     return status < 0 ? NULL : Py_NewRef(Py_None);
 }
@@ -595,7 +591,7 @@ pysvrv_pop(PySVRV *self, PyObject *args)
 
     PERL_LOCK;
     item = array_item((AV *)SvRV(self->rv), index);
-    if (item && mutate_array(self, index, 1, NULL, false) < 0)
+    if (item && mutate_array(self, index, 1, NULL) < 0)
         Py_CLEAR(item);
     PERL_UNLOCK;
     return item;
@@ -606,13 +602,9 @@ array_find(AV *av, PyObject *value, bool count_matches)
 {
     Py_ssize_t count = 0;
     for (Py_ssize_t index = 0;; index++) {
-        PyObject *item = array_item(av, index);
-        if (!item) {
-            if (!PyErr_ExceptionMatches(PyExc_IndexError))
-                return -1;
-            PyErr_Clear();
-            return count_matches ? count : -1;
-        }
+        PyObject *item = array_lookup(av, index);
+        if (!item)
+            return count_matches && !PyErr_Occurred() ? count : -1;
         int equal = PyObject_RichCompareBool(item, value, Py_EQ);
         Py_DECREF(item);
         if (equal < 0)
@@ -639,7 +631,7 @@ pysvrv_remove(PySVRV *self, PyObject *value)
             PyErr_SetString(PyExc_ValueError, "perlarray.remove(x): x not in list");
         return NULL;
     }
-    int status = mutate_array(self, index, 1, NULL, false);
+    int status = mutate_array(self, index, 1, NULL);
     PERL_UNLOCK;
     return status < 0 ? NULL : Py_NewRef(Py_None);
 }
@@ -675,8 +667,7 @@ replace_array(PySVRV *self, PyObject *list)
     PyObject *items = PyList_AsTuple(list);
     if (!items)
         return NULL;
-    /* Perl clamps the removal count to the remaining length. */
-    int status = mutate_array(self, 0, PY_SSIZE_T_MAX, items, false);
+    int status = mutate_array(self, 0, PY_SSIZE_T_MAX, items);
     Py_DECREF(items);
     return status < 0 ? NULL : Py_NewRef(Py_None);
 }

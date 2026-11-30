@@ -29,6 +29,65 @@ class BridgeProtocols(unittest.TestCase):
         with self.assertRaises(TypeError):
             iter(perl.get_ref("$"))
 
+    def test_apply_with_tied_arguments_and_keywords(self):
+        invoke = perl.eval(r"""
+            package PyPerlApplyArray;
+            sub TIEARRAY { bless [$_[1]], $_[0] }
+            sub FETCHSIZE { 3 }
+            sub FETCH { Python::funcall($_[0][0], $_[1]) }
+            package PyPerlApplyHash;
+            sub TIEHASH { bless [$_[1]], $_[0] }
+            sub FIRSTKEY { 'extra' }
+            sub NEXTKEY { undef }
+            sub FETCH { Python::funcall($_[0][0], $_[1]) }
+            package main;
+            sub {
+                my ($function, $fetcharg, $fetchkw) = @_;
+                tie my @args, 'PyPerlApplyArray', $fetcharg;
+                tie my %kw, 'PyPerlApplyHash', $fetchkw;
+                return Python::apply($function, \@args, \%kw);
+            }
+        """)
+        marker = object()
+        args = [marker, None, 42]
+        calls = []
+
+        def collect(*values, **keywords):
+            calls.append((values, keywords))
+
+        def fail(key):
+            raise LookupError(key)
+
+        with self.assertRaises(LookupError):
+            invoke(collect, fail, str)
+        with self.assertRaisesRegex(LookupError, "extra"):
+            invoke(collect, args.__getitem__, fail)
+        self.assertEqual(calls, [])
+        invoke(collect, args.__getitem__, str)
+        self.assertEqual(calls, [((marker, None, 42), {"extra": "extra"})])
+
+    def test_apply_reads_magic_in_an_ordinary_keyword_hash_once(self):
+        invoke = perl.eval(r"""
+            package PyPerlKeywordScalar;
+            sub TIESCALAR { bless [$_[1]], $_[0] }
+            sub FETCH { Python::funcall($_[0][0]) }
+            package main;
+            sub {
+                my ($function, $read) = @_;
+                my %kw = (regular => 1);
+                tie $kw{extra}, 'PyPerlKeywordScalar', $read;
+                return Python::apply($function, undef, \%kw);
+            }
+        """)
+        seen = []
+
+        def read():
+            seen.append(True)
+            return 41
+
+        self.assertEqual(invoke(lambda regular, extra: regular + extra, read), 42)
+        self.assertEqual(seen, [True])
+
     def test_perl_native_booleans(self):
         if not perl.eval('$] >= 5.036'):
             self.skipTest("Perl 5.36 introduced native boolean introspection")

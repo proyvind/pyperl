@@ -13,6 +13,7 @@
 #include "thrd_ctx.h"
 #include "pyo.h"
 #include "perlmodule.h"
+#include "try_perlapi.h"
 
 /* so we can use different typemaps for borrowed/owned obj refs */
 typedef PyObject NewPyObject;
@@ -98,6 +99,91 @@ ensure_builtins(PyObject *globals)
     return status;
 }
 
+
+/* Both locks are held. The XS call keeps the source references alive. */
+static PyObject *
+apply_args(pTHX_ SV *source)
+{
+    dCTX;
+    PyObject *sequence = PerlPyObject_pyo_or_null(source);
+    if (sequence) {
+        if (PyTuple_Check(sequence))
+            return Py_NewRef(sequence);
+        if (!PySequence_Check(sequence)) {
+            PyErr_SetString(PyExc_TypeError, "2nd argument must be a sequence");
+            return NULL;
+        }
+        PERL_UNLOCK;
+        PyObject *args = PySequence_Tuple(sequence);
+        PERL_LOCK;
+        return args;
+    }
+    if (!SvOK(source))
+        return PyTuple_New(0);
+    if (!SvROK(source) || SvTYPE(SvRV(source)) != SVt_PVAV) {
+        PyErr_SetString(PyExc_TypeError, "2nd argument must be an array reference");
+        return NULL;
+    }
+
+    AV *array = (AV *)SvRV(source);
+    PYTHON_UNLOCK;
+    SSize_t count = try_array_len(array);
+    PYTHON_LOCK;
+    if (count < 0)
+        return NULL;
+    PyObject *args = PyTuple_New(count);
+    for (SSize_t i = 0; args && i < count; i++) {
+        PyObject *item = pyperl_array_value(array, i);
+        if (item)
+            PyTuple_SET_ITEM(args, i, item);
+        else {
+            PERL_UNLOCK;
+            Py_CLEAR(args);
+            PERL_LOCK;
+        }
+    }
+    return args;
+}
+
+static PyObject *
+apply_kwargs(pTHX_ SV *source)
+{
+    dCTX;
+    PyObject *mapping = PerlPyObject_pyo_or_null(source);
+    if (mapping) {
+        if (PyDict_Check(mapping))
+            return Py_NewRef(mapping);
+        PyErr_SetString(PyExc_TypeError, "3rd argument must be a dictionary");
+        return NULL;
+    }
+    if (!SvROK(source) || SvTYPE(SvRV(source)) != SVt_PVHV) {
+        PyErr_SetString(PyExc_TypeError, "3rd argument must be a hash reference");
+        return NULL;
+    }
+
+    HV *hash = (HV *)SvRV(source);
+    AV *entries = pyperl_hash_snapshot(aTHX_ hash, HASH_ITEMS, false);
+    if (!entries) {
+        PYTHON_UNLOCK;
+        int status = try_hash_entries(hash, HASH_ITEMS, &entries);
+        if (status == 0)
+            sv_2mortal((SV *)entries);
+        PYTHON_LOCK;
+        if (status < 0)
+            return NULL;
+    }
+    PyObject *kwargs = PyDict_New();
+    SSize_t length = av_count(entries);
+    for (SSize_t i = 0; kwargs && i < length; i += 2) {
+        PyObject *key = sv2pyo(*av_fetch(entries, i, 0));
+        PyObject *value = key ? sv2pyo(*av_fetch(entries, i + 1, 0)) : NULL;
+        if (!value || PyDict_SetItem(kwargs, key, value) < 0)
+            Py_CLEAR(kwargs);
+        Py_XDECREF(key);
+        Py_XDECREF(value);
+    }
+    return kwargs;
+}
 
 MODULE = Python::Object        PACKAGE = Python
 
@@ -661,133 +747,28 @@ PyEval_CallObjectWithKeywords(o,...)
     PyObject *o
     PREINIT:
         dCTX;
-        PyObject *alist = NULL;
-        PyObject *kwdict = NULL;
-
-        PyObject *t1 = NULL;
-        PyObject *t2 = NULL;
+        SV *positional;
+        SV *keywords;
+        PyObject *args;
+        PyObject *kwargs = NULL;
     CODE:
-        ASSERT_LOCK_PERL;
-        if (items > 3) {
+        if (items > 3)
             croak("Too many arguments");
-        }
-
-        RETVAL = NULL;
-
-        if (items >= 2) {
-            /* make a tuple out of ST(1) */
-            alist = PerlPyObject_pyo_or_null(ST(1));
-            if (alist) {
-                ENTER_PYTHON;
-                if (!PyTuple_Check(alist)) {
-                    if (!PySequence_Check(alist)) {
-                        PyErr_SetString(PyExc_TypeError, "2nd argument must be a sequence");
-                        goto done;
-                    }
-                    t1 = PySequence_Tuple(alist);
-                    if (t1 == NULL)
-                        goto done;
-                    alist = t1;
-                }
-                ENTER_PERL;
-            }
-            else {
-                SV* sv = ST(1);
-                if (SvROK(sv) && SvTYPE(SvRV(sv)) == SVt_PVAV) {
-                    AV* av = (AV*)SvRV(sv);
-                    int alen = av_len(av) + 1;
-                    int i;
-
-                    ENTER_PYTHON;
-                    t1 = PyTuple_New(alen);
-                    if (t1 == NULL)
-                        goto done;
-
-                    ENTER_PERL;
-                    for (i = 0; i < alen; i++) {
-                        SV **svp = av_fetch(av, i, 0);
-                        PyObject *item;
-                        PYTHON_LOCK;
-                        item = svp ? sv2pyo(*svp) : Py_NewRef(Py_None);
-                        PERL_UNLOCK;
-                        if (!item)
-                            goto done;
-                        PyTuple_SET_ITEM(t1, i, item);
-                        ENTER_PERL;
-                    }
-                    alist = t1;
-                }
-                else if (SvOK(sv)) {  /* not an array */
-                    ENTER_PYTHON;
-                    PyErr_SetString(PyExc_TypeError, "2nd argument must be an array reference");
-                    goto done;
-                }
-            }
-        }
-        if (items == 3) {
-            /* make a dict out of ST(2) */
-            kwdict = PerlPyObject_pyo_or_null(ST(2));
-            if (kwdict) {
-                ENTER_PYTHON;
-                if (!PyDict_Check(kwdict)) {
-                    PyErr_SetString(PyExc_TypeError, "3rd argument must be a dictionary");
-                    goto done;
-                }
-                ENTER_PERL;
-            }
-            else {
-                SV* sv = ST(2);
-                if (SvROK(sv) && SvTYPE(SvRV(sv)) == SVt_PVHV) {
-                    HV* hv = (HV*)SvRV(sv);
-                    HE* entry;
-
-                    ENTER_PYTHON;
-                    t2 =  PyDict_New();
-                    if (t2 == NULL)
-                        goto done;
-
-                    ENTER_PERL;
-                    hv_iterinit(hv);
-                    while( (entry = hv_iternext(hv))) {
-                        PyObject *key;
-                        PyObject *val;
-
-                        SV *key_sv = hv_iterkeysv(entry);
-                        SV *val_sv = hv_iterval(hv, entry);
-                        int status;
-
-                        PYTHON_LOCK;
-                        key = sv2pyo(key_sv);
-                        val = key ? sv2pyo(val_sv) : NULL;
-                        PERL_UNLOCK;
-
-                        status = val ? PyDict_SetItem(t2, key, val) : -1;
-                        Py_XDECREF(key);
-                        Py_XDECREF(val);
-                        if (status < 0)
-                            goto done;
-                        ENTER_PERL;
-                    }
-                    kwdict = t2;
-                }
-                else if (SvOK(sv)) {  /* not a hash */
-                    ENTER_PYTHON;
-                    PyErr_SetString(PyExc_TypeError, "3rd argument must be a hash reference");
-                    goto done;
-                }
-            }
-        }
-
-        ENTER_PYTHON;
-        if (!alist)
-            alist = t1 = PyTuple_New(0);
-        if (alist)
-            RETVAL = PyObject_Call(o, alist, kwdict);
-        done:
-            Py_XDECREF(t1);
-            Py_XDECREF(t2);
-            if (!RETVAL)
-        croak_on_py_exception();
+        /* A tied fetch or Python sequence may reenter and rebind the arguments. */
+        positional = items >= 2 && SvOK(ST(1)) ? sv_2mortal(newSVsv_nomg(ST(1))) : &PL_sv_undef;
+        keywords = items == 3 && SvOK(ST(2)) ? sv_2mortal(newSVsv_nomg(ST(2))) : &PL_sv_undef;
+        PYTHON_LOCK;
+        Py_INCREF(o);
+        args = apply_args(aTHX_ positional);
+        if (args && SvOK(keywords))
+            kwargs = apply_kwargs(aTHX_ keywords);
+        PERL_UNLOCK;
+        RETVAL = args && !PyErr_Occurred() ? PyObject_Call(o, args, kwargs) : NULL;
+        Py_XDECREF(kwargs);
+        Py_XDECREF(args);
+        Py_DECREF(o);
+        if (!RETVAL)
+            croak_on_py_exception();
     OUTPUT:
         RETVAL
 
