@@ -78,7 +78,7 @@ pyo2sv(PyObject *o)
 }
 
 
-static PyObject *binary_strings;
+
 
 int
 initialize_protocols(PyObject *module)
@@ -86,21 +86,22 @@ initialize_protocols(PyObject *module)
     PyObject *helpers = PyImport_ImportModule("_pyperl_bootstrap");
     if (!helpers)
         return -1;
-    binary_strings = PyObject_GetAttrString(helpers, "_binary_strings");
+    bridge_state *state = PyModule_GetState(module);
+    state->binary_strings = PyObject_GetAttrString(helpers, "_binary_strings");
     const char *names[] = {"byte_strings", "dup_handle"};
-    if (binary_strings) {
+    if (state->binary_strings) {
         for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
             PyObject *helper = PyObject_GetAttrString(helpers, names[i]);
             if (!helper || PyModule_AddObjectRef(module, names[i], helper) < 0) {
                 Py_XDECREF(helper);
-                Py_CLEAR(binary_strings);
+                Py_CLEAR(state->binary_strings);
                 break;
             }
             Py_DECREF(helper);
         }
     }
     Py_DECREF(helpers);
-    return binary_strings ? 0 : -1;
+    return state->binary_strings ? 0 : -1;
 }
 
 static PyObject *
@@ -110,7 +111,7 @@ scalar_string(SV *value)
     const char *text = SvPV(value, length);
     if (!SvUTF8(value)) {
         PyObject *mode;
-        if (PyContextVar_Get(binary_strings, Py_False, &mode) < 0)
+        if (PyContextVar_Get(pyperl_state()->binary_strings, Py_False, &mode) < 0)
             return NULL;
         bool binary = mode == Py_True;
         Py_DECREF(mode);

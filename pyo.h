@@ -4,6 +4,7 @@
 /* Copyright 2001 ActiveState */
 #include "Python-Object/PerlPyErr.h"
 
+void pyperl_route_xs(pTHX);
 SV *newPerlPyObject_noinc(PyObject *object);
 SV *newPerlPyObject_inc(PyObject *object);
 PyObject *PerlPyObject_pyo(SV *reference);

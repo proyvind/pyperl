@@ -15,7 +15,7 @@
 #include "lang_map.h"
 #include "try_perlapi.h"
 
-static PyObject *PerlError;
+#define PerlError (pyperl_state()->error)
 extern void xs_init (pTHXo);
 
 static char *perl_include;
@@ -747,7 +747,15 @@ array(PyObject *self, PyObject *args)
     return result;
 }
 
+static PyObject *
+release_handles(PyObject *module, PyObject *ignored)
+{
+    pyperl_clear_handles(PyModule_GetState(module));
+    Py_RETURN_NONE;
+}
+
 static PyMethodDef PerlMethods[] = {
+    {"_release_handles", release_handles, METH_NOARGS, NULL},
     { "call",        (PyCFunction)(void (*)(void))call,        METH_VARARGS|METH_KEYWORDS},
     { "call_tuple",  (PyCFunction)(void (*)(void))call_tuple,  METH_VARARGS|METH_KEYWORDS},
     { "callm",       (PyCFunction)(void (*)(void))callm,       METH_VARARGS|METH_KEYWORDS},
@@ -765,66 +773,142 @@ static PyMethodDef PerlMethods[] = {
 };
 
 
-static struct PyModuleDef ModuleDef = {
-        PyModuleDef_HEAD_INIT,
-        "perl",
-        NULL,
-        -1,
-        PerlMethods,
-        NULL,
-        NULL,
-        NULL,
-        NULL
-};
+#define STATE_KEY "_pyperl.native_module"
 
-PyMODINIT_FUNC
-PyInit_perl(void)
+bridge_state *
+pyperl_state(void)
 {
-    PyObject *m;
-    if (PyType_Ready(&SVRVtype) < 0 || initialize_perl_runtime() < 0)
-        return NULL;
-    lang_lock_init();
-#ifdef MULTI_PERL
-    thrd_ctx_init(started_from_perl ? PERL_GET_CONTEXT : NULL);
-#else
-    if (!started_from_perl) {
-        PerlInterpreter *p = create_perl();
-        if (!p)
-            return NULL;
-#ifdef USE_ITHREADS
-        main_perl = p;
-#endif
-    }
-#ifdef USE_ITHREADS
-    else {
-        main_perl = PERL_GET_CONTEXT;
-    }
-#endif
-#endif
+    PyObject *module = PySys_GetObject(STATE_KEY);
+    /* All callers have entered through this interpreter's initialized module. */
+    return PyModule_GetState(module);
+}
 
-    m = PyModule_Create(&ModuleDef);
-    if (!m)
-        return NULL;
+static int
+prepare_runtime(void)
+{
+    static int initialized;
+    int status = 0;
+    lang_lock_init();
+    PERL_LOCK;
+    if (!initialized) {
+        status = initialize_perl_runtime();
+        if (status == 0) {
+#ifdef MULTI_PERL
+            thrd_ctx_init(started_from_perl ? PERL_GET_CONTEXT : NULL);
+#else
+            PerlInterpreter *p = started_from_perl ? PERL_GET_CONTEXT : create_perl();
+            if (!p)
+                status = -1;
+#ifdef USE_ITHREADS
+            else
+                main_perl = p;
+#endif
+#endif
+        }
+        initialized = status == 0;
+    }
+    PERL_UNLOCK;
+    return status;
+}
+
+static int
+module_traverse(PyObject *module, visitproc visit, void *arg)
+{
+    bridge_state *state = PyModule_GetState(module);
+    Py_VISIT(state->error);
+    Py_VISIT(state->reference_type);
+    Py_VISIT(state->binary_strings);
+    return 0;
+}
+
+static int
+module_clear(PyObject *module)
+{
+    bridge_state *state = PyModule_GetState(module);
+    pyperl_clear_handles(state);
+    Py_CLEAR(state->error);
+    Py_CLEAR(state->reference_type);
+    Py_CLEAR(state->binary_strings);
+    return 0;
+}
+
+static void
+module_free(void *module)
+{
+    module_clear((PyObject *)module);
+}
+
+static int
+module_exec(PyObject *module)
+{
+    bridge_state *state = PyModule_GetState(module);
+    state->interpreter = PyInterpreterState_Get();
+#ifdef MULTI_PERL
+    if (state->interpreter != PyInterpreterState_Main()) {
+        PyErr_SetString(PyExc_ImportError, "Python subinterpreters require a shared Perl build");
+        return -1;
+    }
+#endif
+    if (prepare_runtime() < 0)
+        return -1;
+    state->reference_type = pyperl_reference_type(module);
+    state->error = PyErr_NewException("perl.PerlError", NULL, NULL);
+    if (!state->reference_type || !state->error || initialize_protocols(module) < 0 ||
+        PyModule_AddObjectRef(module, "PerlError", state->error) < 0 ||
+        PyModule_AddObjectRef(module, "Reference", state->reference_type) < 0)
+        return -1;
 #ifdef BOOT_FROM_PERL
     const int embeds_python = 1;
 #else
     const int embeds_python = 0;
 #endif
-    PerlError = PyErr_NewException("perl.PerlError", NULL, NULL);
-    if (!PerlError || initialize_protocols(m) < 0 ||
-        PyModule_AddObjectRef(m, "PerlError", PerlError) < 0 ||
-        PyModule_AddIntConstant(m, "BOOT_FROM_PERL", embeds_python) < 0 ||
 #ifdef MULTI_PERL
-        PyModule_AddIntConstant(m, "MULTI_PERL", 1) < 0
+    const int multi_perl = 1;
 #else
-        PyModule_AddIntConstant(m, "MULTI_PERL", 0) < 0
+    const int multi_perl = 0;
 #endif
-       ) {
-        Py_CLEAR(PerlError);
-        Py_DECREF(m);
-        return NULL;
-    }
-    return m;
+    if (PyModule_AddIntConstant(module, "BOOT_FROM_PERL", embeds_python) < 0 ||
+        PyModule_AddIntConstant(module, "MULTI_PERL", multi_perl) < 0)
+        return -1;
+    PyObject *atexit = PyImport_ImportModule("atexit");
+    PyObject *cleanup = PyObject_GetAttrString(module, "_release_handles");
+    PyObject *registered = atexit && cleanup
+        ? PyObject_CallMethod(atexit, "register", "O", cleanup) : NULL;
+    Py_XDECREF(cleanup);
+    Py_XDECREF(atexit);
+    if (!registered)
+        return -1;
+    Py_DECREF(registered);
+    return PySys_SetObject(STATE_KEY, module);
+}
+
+static PyModuleDef_Slot module_slots[] = {
+    {Py_mod_exec, module_exec},
+#if PY_VERSION_HEX >= 0x030C0000
+#ifdef MULTI_PERL
+    {Py_mod_multiple_interpreters, Py_MOD_MULTIPLE_INTERPRETERS_NOT_SUPPORTED},
+#else
+    {Py_mod_multiple_interpreters, Py_MOD_PER_INTERPRETER_GIL_SUPPORTED},
+#endif
+#endif
+    {0, NULL}
+};
+
+static struct PyModuleDef ModuleDef = {
+    PyModuleDef_HEAD_INIT,
+    .m_name = "perl",
+    .m_size = sizeof(bridge_state),
+    .m_methods = PerlMethods,
+    .m_slots = module_slots,
+    .m_traverse = module_traverse,
+    .m_clear = module_clear,
+    .m_free = module_free,
+};
+
+PyMODINIT_FUNC
+PyInit_perl(void)
+{
+    return PyModuleDef_Init(&ModuleDef);
 }
 
 #ifdef BOOT_FROM_PERL

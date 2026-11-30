@@ -57,7 +57,8 @@ PySVRV_New(SV* rv)
 	dCTXP;
     PySVRV *self;
     ASSERT_LOCK_BOTH;
-    self = PyObject_NEW(PySVRV, &SVRVtype);
+    PyTypeObject *type = (PyTypeObject *)pyperl_state()->reference_type;
+    self = (PySVRV *)type->tp_alloc(type, 0);
     if (self == NULL)
 	return NULL;
     self->rv = SvREFCNT_inc(rv);
@@ -100,7 +101,9 @@ pysvrv_dealloc(PySVRV *self)
 #endif
     ENTER_PYTHON;
     Py_XDECREF(self->methodname);
-    PyObject_Del(self);
+    PyTypeObject *type = Py_TYPE(self);
+    type->tp_free((PyObject *)self);
+    Py_DECREF(type);
 }
 
 
@@ -1341,39 +1344,36 @@ pysvrv_ass_slice(PySVRV *self, PyObject *slice, PyObject *value)
     return status;
 }
 
-static PyNumberMethods pysvrv_as_number = {
-    .nb_bool = (inquiry)pysvrv_bool,
+static PyType_Slot reference_slots[] = {
+    {Py_tp_dealloc, pysvrv_dealloc},
+    {Py_tp_repr, pysvrv_repr},
+    {Py_tp_call, pysvrv_call},
+    {Py_tp_iter, pysvrv_iter},
+    {Py_tp_getattro, pysvrv_getattro},
+    {Py_tp_setattro, pysvrv_setattro},
+    {Py_nb_bool, pysvrv_bool},
+    {Py_mp_length, pysvrv_length},
+    {Py_mp_subscript, pysvrv_subscript},
+    {Py_mp_ass_subscript, pysvrv_ass_sub},
+    {Py_sq_length, pysvrv_length},
+    {Py_sq_concat, pysvrv_concat},
+    {Py_sq_repeat, pysvrv_repeat},
+    {Py_sq_item, pysvrv_item},
+    {Py_sq_contains, pysvrv_contains},
+    {0, NULL},
 };
 
-static PyMappingMethods pysvrv_as_mapping = {
-    (lenfunc)pysvrv_length, /* mp_length */
-    (binaryfunc)pysvrv_subscript, /* mp_subscript */
-    (objobjargproc)pysvrv_ass_sub, /* mp_ass_subscript */
-};
-
-static PySequenceMethods pysvrv_as_sequence = {
-    .sq_length = (lenfunc)pysvrv_length,
-    .sq_concat = (binaryfunc)pysvrv_concat,
-    .sq_repeat = (ssizeargfunc)pysvrv_repeat,
-    .sq_item = (ssizeargfunc)pysvrv_item,
-    .sq_contains = (objobjproc)pysvrv_contains,
-};
-
-
-PyTypeObject SVRVtype = {
-    PyVarObject_HEAD_INIT(NULL, 0)
-    .tp_name = "perl ref",
-    .tp_basicsize = sizeof(PySVRV),
-    .tp_dealloc = (destructor)pysvrv_dealloc,
-    .tp_repr = (reprfunc)pysvrv_repr,
-    .tp_as_number = &pysvrv_as_number,
-    .tp_as_sequence = &pysvrv_as_sequence,
-    .tp_as_mapping = &pysvrv_as_mapping,
-    .tp_call = (ternaryfunc)pysvrv_call,
-    .tp_iter = pysvrv_iter,
-    .tp_getattro = (getattrofunc)pysvrv_getattro,
-    .tp_setattro = (setattrofunc)pysvrv_setattro,
-};
+PyObject *
+pyperl_reference_type(PyObject *module)
+{
+    static PyType_Spec spec = {
+        .name = "perl.Reference",
+        .basicsize = sizeof(PySVRV),
+        .flags = Py_TPFLAGS_DEFAULT | Py_TPFLAGS_IMMUTABLETYPE | Py_TPFLAGS_DISALLOW_INSTANTIATION,
+        .slots = reference_slots,
+    };
+    return PyType_FromModuleAndSpec(module, &spec, NULL);
+}
 
 #ifdef __cplusplus
 }

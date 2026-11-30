@@ -70,7 +70,7 @@ native = Extension(
     define_macros=macros,
     extra_compile_args=compile_flags,
     extra_link_args=link_flags,
-    depends=["lang_lock.h", "lang_map.h", "perlmodule.h", "pyo.h",
+    depends=["bridge_state.h", "lang_lock.h", "lang_map.h", "perlmodule.h", "pyo.h",
              "svrv_object.h", "thrd_ctx.h", "try_perlapi.h",
              "Python-Object/PerlPyErr.h", "Python-Object/Object.xs", "Python-Object/typemap"],
 )

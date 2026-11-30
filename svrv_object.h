@@ -2,6 +2,7 @@
  */
 
 #include <XSUB.h>
+#include "bridge_state.h"
 
 typedef struct {
     PyObject_HEAD
@@ -14,9 +15,7 @@ typedef struct {
     I32  gimme;           /* GIMME_V, aka wantarray */
 } PySVRV;
 
-extern PyTypeObject SVRVtype;
-
-#define PySVRV_Check(v)  ((v)->ob_type == &SVRVtype)
+#define PySVRV_Check(v) (Py_TYPE(v) == (PyTypeObject *)pyperl_state()->reference_type)
 #define PySVRV_RV(v)     (((PySVRV*)(v))->rv)
 
 PyObject* PySVRV_New(SV* rv);
