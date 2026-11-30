@@ -155,6 +155,17 @@ package Python;
 
 sub _pyperl_error_text { "$_[0]" }
 
+sub _pyperl_import_package {
+    my ($name) = @_;
+    (my $dir = $name) =~ s{::}{/}g;
+    my $file = "$dir.pm";
+    return 1 if eval { require $file; 1 };
+    my $error = $@;
+    die $error if ref($error) || $error !~ /\ACan't locate \Q$file\E in \@INC\b/;
+    return 0 if grep { !ref($_) && -d "$_/$dir" } @INC;
+    return undef;
+}
+
 sub _pyperl_dup_handle {
     my ($fd, $mode) = @_;
     open my $copy, $mode, $fd or die "Cannot duplicate Perl filehandle: $!";

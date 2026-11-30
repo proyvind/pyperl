@@ -58,7 +58,17 @@ Import all functions that are exported by default (@EXPORT):
    PerlModule("MIME::Base64").__import__("*", locals())   
 
    print encode_base64("foo")
+
+Python import syntax preserves Perl package capitalization:
+
+   from perlmod.Digest.MD5 import md5_hex
+   print(md5_hex(b"abc"))
 """
+
+from importlib.abc import Loader, MetaPathFinder
+from importlib.util import spec_from_loader
+import sys
+
 
 class PerlClass:
     def __init__(self, name = None, module=None, ctor="new"):
@@ -118,3 +128,62 @@ def perl_require(module):
 
     # Perl's %INC follows the lifetime of the active interpreter.
     return perl.require(module)
+
+
+class _PerlPackageFinder(MetaPathFinder, Loader):
+    """Expose Perl packages only below the perlmod namespace."""
+
+    def find_spec(self, fullname, path=None, target=None):
+        prefix = __name__ + "."
+        if fullname.startswith(prefix) and all(
+            part.isascii() and part.isidentifier()
+            for part in fullname[len(prefix):].split(".")
+        ):
+            return spec_from_loader(fullname, self, is_package=True)
+        return None
+
+    def exec_module(self, module):
+        import perl
+
+        name = module.__name__.split(".", 1)[1].replace(".", "::")
+        try:
+            loaded = perl.call("Python::_pyperl_import_package", name)
+        except perl.PerlError as error:
+            raise ImportError(f"Cannot load Perl package {name}: {error}", name=module.__name__) from error
+        if loaded is None:
+            raise ModuleNotFoundError(f"No Perl package named {name!r}", name=module.__name__)
+
+        def lookup(attribute):
+            if not loaded or attribute.startswith("__") or not attribute.isidentifier():
+                raise AttributeError(attribute)
+            perl_require(name)
+            subroutine = f"{name}::{attribute}"
+            if not perl.defined(subroutine):
+                raise AttributeError(f"{name} has no subroutine {attribute!r}")
+
+            def invoke(*args, **kwargs):
+                # Imported functions can be called from another MULTI_PERL thread.
+                perl_require(name)
+                return perl.call(subroutine, *args, **kwargs)
+
+            invoke.__name__ = invoke.__qualname__ = attribute
+            invoke.__module__ = module.__name__
+            return invoke
+
+        module.__getattr__ = lookup
+        exports = f"@{name}::EXPORT"
+        module.__all__ = []
+        if loaded and perl.defined(exports):
+            for item in perl.get_ref(exports):
+                if isinstance(item, bytes):
+                    item = item.decode("ascii", errors="replace")
+                if isinstance(item, str) and item.removeprefix("&").isidentifier():
+                    module.__all__.append(item.removeprefix("&"))
+
+
+# importlib searches this module for subpackages after it has been imported.
+if __spec__ is not None:
+    if "__path__" not in globals():
+        __path__ = []
+        sys.meta_path.append(_PerlPackageFinder())
+    __spec__.submodule_search_locations = __path__
