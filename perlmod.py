@@ -65,9 +65,20 @@ Python import syntax preserves Perl package capitalization:
    print(md5_hex(b"abc"))
 """
 
-from importlib.abc import Loader, MetaPathFinder
-from importlib.util import spec_from_loader
+import re
 import sys
+import types
+
+try:
+    from importlib.util import spec_from_loader
+except ImportError:
+    spec_from_loader = None
+
+try:
+    from builtins import ModuleNotFoundError
+except ImportError:
+    ModuleNotFoundError = ImportError
+
 
 
 class PerlClass:
@@ -130,17 +141,36 @@ def perl_require(module):
     return perl.require(module)
 
 
-class _PerlPackageFinder(MetaPathFinder, Loader):
+class _PerlPackageFinder:
     """Expose Perl packages only below the perlmod namespace."""
 
+    def find_module(self, fullname, path=None):
+        if re.match(r"^perlmod(?:\.[A-Za-z_][A-Za-z_0-9]*)+\Z", fullname):
+            return self
+        return None
+
     def find_spec(self, fullname, path=None, target=None):
-        prefix = __name__ + "."
-        if fullname.startswith(prefix) and all(
-            part.isascii() and part.isidentifier()
-            for part in fullname[len(prefix):].split(".")
-        ):
+        if self.find_module(fullname, path) is not None:
             return spec_from_loader(fullname, self, is_package=True)
         return None
+
+    def create_module(self, spec):
+        return None
+
+    def load_module(self, fullname):
+        if fullname in sys.modules:
+            return sys.modules[fullname]
+        module = types.ModuleType(fullname)
+        module.__loader__ = self
+        module.__package__ = fullname
+        module.__path__ = []
+        sys.modules[fullname] = module
+        try:
+            self.exec_module(module)
+        except BaseException:
+            del sys.modules[fullname]
+            raise
+        return module
 
     def exec_module(self, module):
         import perl
@@ -149,17 +179,21 @@ class _PerlPackageFinder(MetaPathFinder, Loader):
         try:
             loaded = perl.call("Python::_pyperl_import_package", name)
         except perl.PerlError as error:
-            raise ImportError(f"Cannot load Perl package {name}: {error}", name=module.__name__) from error
+            failure = ImportError("Cannot load Perl package %s: %s" % (name, error))
+            failure.name = module.__name__
+            raise failure from error
         if loaded is None:
-            raise ModuleNotFoundError(f"No Perl package named {name!r}", name=module.__name__)
+            failure = ModuleNotFoundError("No Perl package named %r" % name)
+            failure.name = module.__name__
+            raise failure
 
         def lookup(attribute):
             if not loaded or attribute.startswith("__") or not attribute.isidentifier():
                 raise AttributeError(attribute)
             perl_require(name)
-            subroutine = f"{name}::{attribute}"
+            subroutine = name + "::" + attribute
             if not perl.defined(subroutine):
-                raise AttributeError(f"{name} has no subroutine {attribute!r}")
+                raise AttributeError("%s has no subroutine %r" % (name, attribute))
 
             def invoke(*args, **kwargs):
                 # Imported functions can be called from another MULTI_PERL thread.
@@ -171,19 +205,32 @@ class _PerlPackageFinder(MetaPathFinder, Loader):
             return invoke
 
         module.__getattr__ = lookup
-        exports = f"@{name}::EXPORT"
+        exports = "@" + name + "::EXPORT"
         module.__all__ = []
         if loaded and perl.defined(exports):
             for item in perl.get_ref(exports):
                 if isinstance(item, bytes):
-                    item = item.decode("ascii", errors="replace")
-                if isinstance(item, str) and item.removeprefix("&").isidentifier():
-                    module.__all__.append(item.removeprefix("&"))
+                    item = item.decode("ascii", "replace")
+                if isinstance(item, str):
+                    symbol = item[1:] if item.startswith("&") else item
+                    if symbol.isidentifier():
+                        module.__all__.append(symbol)
+        if sys.version_info < (3, 7):
+            # Older module objects do not consult module-level __getattr__.
+            # Materialize the package's defined subroutines at import time.
+            if loaded:
+                for symbol in perl.get_ref("%" + name + "::").keys():
+                    if isinstance(symbol, bytes):
+                        symbol = symbol.decode("ascii", "replace")
+                    if symbol.isidentifier() and not symbol.startswith("__") and perl.defined(name + "::" + symbol):
+                        setattr(module, symbol, lookup(symbol))
+
 
 
 # importlib searches this module for subpackages after it has been imported.
-if __spec__ is not None:
+if __name__ != "__main__":
     if "__path__" not in globals():
         __path__ = []
         sys.meta_path.append(_PerlPackageFinder())
-    __spec__.submodule_search_locations = __path__
+    if globals().get("__spec__") is not None:
+        __spec__.submodule_search_locations = __path__

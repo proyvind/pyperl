@@ -4,6 +4,21 @@
 /* Copyright 2000-2001 ActiveState
  */
 
+#ifndef av_count
+#define av_count(array) (av_len(array) + 1)
+#endif
+
+#ifndef newSVsv_nomg
+static inline SV *
+pyperl_copy_sv_nomg(pTHX_ SV *source)
+{
+    SV *copy = newSV(0);
+    sv_setsv_flags(copy, source, SV_NOSTEAL);
+    return copy;
+}
+#define newSVsv_nomg(value) pyperl_copy_sv_nomg(aTHX_ value)
+#endif
+
 #ifdef BOOT_FROM_PERL
 void pyperl_start_python(pTHX);
 #endif

@@ -1,7 +1,7 @@
 #ifndef PYPERL_BRIDGE_STATE_H
 #define PYPERL_BRIDGE_STATE_H
 
-#include <Python.h>
+#include "pycompat.h"
 
 struct pyperl_handle;
 typedef struct {

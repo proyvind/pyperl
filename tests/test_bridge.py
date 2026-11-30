@@ -1,14 +1,15 @@
 import pickle
 import threading
 import unittest
+from tests.compat import Case
 import weakref
-from concurrent.futures import ThreadPoolExecutor
+from tests.thread_helpers import start
 
 import perl
 import perlpickle  # Registers the reducer for Perl references.
 
 
-class TestBridge(unittest.TestCase):
+class TestBridge(Case):
     def test_unicode_class_and_method_names(self):
         obj = perl.eval("""
             use utf8;
@@ -154,21 +155,26 @@ class TestBridge(unittest.TestCase):
         self.assertEqual(dict(restored.items()), dict(source.items()))
 
     def test_concurrent_and_nested_callbacks(self):
-        start = threading.Barrier(4, timeout=60)
+        ready = threading.Event()
 
         def compute(index):
-            start.wait()
+            ready.wait(120)
+            assert ready.is_set()
             callback = perl.eval("sub { $_[0]->($_[1]) + 1 }")
             add_two = perl.eval("sub { $_[0] + 2 }")
             return [callback(lambda value: add_two(value), index) for _ in range(50)]
 
-        with ThreadPoolExecutor(max_workers=4) as executor:
-            results = list(executor.map(compute, range(4)))
+        workers = [start(compute, i) for i in range(4)]
+        ready.set()
+        results = [worker.result() for worker in workers]
         self.assertEqual(results, [[i + 3] * 50 for i in range(4)])
 
     def test_python_object_retained_by_a_perl_worker(self):
+        released = threading.Event()
+
         class Payload:
-            pass
+            def __del__(self):
+                released.set()
 
         def retain():
             value = Payload()
@@ -176,11 +182,13 @@ class TestBridge(unittest.TestCase):
             perl.eval("sub { $main::worker_payload = $_[0]; return }")(value)
             return ref
 
-        with ThreadPoolExecutor(1) as pool:
-            ref = pool.submit(retain).result()
+        ref = start(retain).result()
         if not perl.MULTI_PERL:
             self.assertIsNotNone(ref())
             perl.eval("undef $main::worker_payload")
+        # Older threading.Thread.join can return before C thread-state cleanup.
+        released.wait(10)
+        self.assertTrue(released.is_set())
         self.assertIsNone(ref())
 
 

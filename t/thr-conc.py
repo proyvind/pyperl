@@ -1,7 +1,7 @@
 """Both workers must make progress while the other worker is executing Perl."""
-from concurrent.futures import ThreadPoolExecutor
-from pathlib import Path
-import tempfile
+from tests.thread_helpers import start, tap
+from tests.thread_helpers import temporary_directory
+import os
 
 import perl
 
@@ -9,7 +9,7 @@ if not perl.MULTI_PERL:
     print("1..0 # SKIP requires MULTI_PERL")
     raise SystemExit
 
-print("1..10", flush=True)
+tap("1..10")
 
 
 def rendezvous(directory, worker):
@@ -35,10 +35,10 @@ def rendezvous(directory, worker):
     return list(meet(directory, worker))
 
 
-with tempfile.TemporaryDirectory() as directory, ThreadPoolExecutor(2) as pool:
-    results = [pool.submit(rendezvous, Path(directory).as_posix(), worker) for worker in range(2)]
+with temporary_directory() as directory:
+    results = [start(rendezvous, directory.replace(os.sep, "/"), worker) for worker in range(2)]
     outcomes = [future.result() for future in results]
 for worker, steps in enumerate(outcomes):
     assert steps == [1, 2, 3, 4, 5], steps
     for step in steps:
-        print(f"ok {worker * 5 + step}")
+        print("ok %d" % (worker * 5 + step))

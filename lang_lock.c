@@ -1,5 +1,5 @@
 /* Copyright 2000-2001 ActiveState */
-#include <Python.h>
+#include "pycompat.h"
 #include <pythread.h>
 #include <stdatomic.h>
 

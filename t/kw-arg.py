@@ -13,13 +13,13 @@ use Python qw(apply KW);
 $| = 1;
 
 sub foo {
-    my $o = shift;
+    my ($o, $missing) = @_;
 
     eval {
         $o->foo();
     };
     #print $@;
-    print "not " unless Python::Err::TypeError($@) && "$@" =~ /missing 1 required positional argument: 'a'/;
+    print "not " unless Python::Err::TypeError($@) && "$@" eq $missing;
     print "ok 1\n";
 
     my $res;
@@ -60,6 +60,11 @@ sub foo {
 
 """)
 
-perl.call("foo", Foo())
+o = Foo()
+try:
+    o.foo()
+except TypeError as error:
+    missing = "python.%s: %s\n" % (type(error), error)
+perl.call("foo", o, missing)
 
 

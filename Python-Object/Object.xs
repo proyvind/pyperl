@@ -2,7 +2,7 @@
 /* Copyright 2000-2001 ActiveState
  */
 
-#include <Python.h>
+#include "../pycompat.h"
 #include "EXTERN.h"
 #include "perl.h"
 #include "XSUB.h"
@@ -28,7 +28,7 @@ PerlPyErr_err(SV *value)
 }
 
 static void
-croak_on_py_exception()
+croak_on_py_exception(void)
 {
     /* Enter with python lock.
        Leave through croaking with the perl lock.

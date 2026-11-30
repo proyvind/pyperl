@@ -1,9 +1,10 @@
 #!/usr/bin/env python
 
 import unittest
+from tests.compat import Case
 import perl
 
-class TestPyPerlHashOp(unittest.TestCase):
+class TestPyPerlHashOp(Case):
 
     def setUp(self):
         self.h = perl.get_ref("%")

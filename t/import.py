@@ -1,4 +1,5 @@
-print("1..5")
+from tests.thread_helpers import tap
+tap("1..5")
 import perl
 import sys;
 

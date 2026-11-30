@@ -4,7 +4,7 @@
  * This is a python extension module that embeds perl.
  */
 
-#include <Python.h>
+#include "pycompat.h"
 #include <EXTERN.h>
 #include <perl.h>
 
@@ -520,7 +520,11 @@ eval(PyObject *self, PyObject *args, PyObject *kwargs)
 {
     static char *names[] = {"code", "__wantarray__", NULL};
     PyObject *source, *wantarray = Py_False;
-    if (!PyArg_ParseTupleAndKeywords(args, kwargs, "U|$O:eval", names,
+    if (PyTuple_GET_SIZE(args) > 1) {
+        PyErr_SetString(PyExc_TypeError, "eval() accepts only one positional argument");
+        return NULL;
+    }
+    if (!PyArg_ParseTupleAndKeywords(args, kwargs, "U|O:eval", names,
                                      &source, &wantarray))
         return NULL;
     I32 context = call_context(wantarray);
@@ -640,7 +644,7 @@ static PyObject *
 get_ref(PyObject *self, PyObject *args, PyObject *keywds)
 {
     char *name;
-    int create = 0;
+    PyObject *create_arg = Py_False;
     char type;
     SV* sv;
     PyObject* pyo;
@@ -650,9 +654,12 @@ get_ref(PyObject *self, PyObject *args, PyObject *keywds)
     ASSERT_LOCK_PYTHON;
 
     /* Establish 'name' and 'create' */
-    if (!PyArg_ParseTupleAndKeywords(args, keywds, "s|p:perl.get_ref", kwlist,
-                     &name, &create))
-    return NULL;
+    if (!PyArg_ParseTupleAndKeywords(args, keywds, "s|O:perl.get_ref", kwlist,
+                     &name, &create_arg))
+        return NULL;
+    int create = PyObject_IsTrue(create_arg);
+    if (create < 0)
+        return NULL;
 
     PERL_LOCK;
     SET_CUR_PERL;
@@ -787,6 +794,9 @@ static int
 prepare_runtime(void)
 {
     static int initialized;
+#if PY_VERSION_HEX < 0x03070000
+    PyEval_InitThreads();
+#endif
     int status = 0;
     lang_lock_init();
     PERL_LOCK;
@@ -882,6 +892,7 @@ module_exec(PyObject *module)
     return PySys_SetObject(STATE_KEY, module);
 }
 
+#if PY_VERSION_HEX >= 0x03050000
 static PyModuleDef_Slot module_slots[] = {
     {Py_mod_exec, module_exec},
 #if PY_VERSION_HEX >= 0x030C0000
@@ -894,12 +905,16 @@ static PyModuleDef_Slot module_slots[] = {
     {0, NULL}
 };
 
+#endif
+
 static struct PyModuleDef ModuleDef = {
     PyModuleDef_HEAD_INIT,
     .m_name = "perl",
     .m_size = sizeof(bridge_state),
     .m_methods = PerlMethods,
+#if PY_VERSION_HEX >= 0x03050000
     .m_slots = module_slots,
+#endif
     .m_traverse = module_traverse,
     .m_clear = module_clear,
     .m_free = module_free,
@@ -908,7 +923,14 @@ static struct PyModuleDef ModuleDef = {
 PyMODINIT_FUNC
 PyInit_perl(void)
 {
+#if PY_VERSION_HEX >= 0x03050000
     return PyModuleDef_Init(&ModuleDef);
+#else
+    PyObject *module = PyModule_Create(&ModuleDef);
+    if (module && module_exec(module) < 0)
+        Py_CLEAR(module);
+    return module;
+#endif
 }
 
 #ifdef BOOT_FROM_PERL
@@ -917,8 +939,12 @@ finish_host_python(pTHX_ void *unused)
 {
     dCTX;
     ENTER_PYTHON;
+#if PY_VERSION_HEX >= 0x03060000
     if (Py_FinalizeEx() < 0)
         Perl_warn(aTHX_ "Could not flush Python streams during shutdown");
+#else
+    Py_Finalize();
+#endif
 }
 
 void
@@ -926,8 +952,6 @@ pyperl_start_python(pTHX)
 {
     SV *directory = get_sv("Python::Object::module_dir", 0);
     PyObject *path, *module;
-    PyConfig config;
-    PyStatus status;
     const char *program = PYPERL_EXECUTABLE;
     if (started_from_perl)
         croak("An earlier attempt to initialize embedded Python failed");
@@ -940,6 +964,9 @@ pyperl_start_python(pTHX)
     /* Outside the build environment, let CPython locate a matching runtime. */
     if (PerlLIO_access(program, 0) != 0)
         program = "python" Py_STRINGIFY(PY_MAJOR_VERSION) "." Py_STRINGIFY(PY_MINOR_VERSION);
+#if PY_VERSION_HEX >= 0x03080000
+    PyConfig config;
+    PyStatus status;
     PyConfig_InitPythonConfig(&config);
     config.install_signal_handlers = 0;
     status = PyConfig_SetBytesString(&config, &config.program_name, program);
@@ -949,6 +976,20 @@ pyperl_start_python(pTHX)
     if (PyStatus_Exception(status))
         croak("Cannot start embedded Python: %s",
               status.err_msg ? status.err_msg : "initialization interrupted");
+#else
+    size_t length = mbstowcs(NULL, program, 0);
+    if (length == (size_t)-1)
+        croak("Cannot decode the Python program name");
+    /* CPython retains this pointer until interpreter shutdown. */
+    static wchar_t *program_name;
+    program_name = PyMem_RawMalloc((length + 1) * sizeof(*program_name));
+    if (!program_name)
+        croak("Cannot store the Python program name");
+    mbstowcs(program_name, program, length + 1);
+    Py_SetProgramName(program_name);
+    Py_InitializeEx(0);
+    PyEval_InitThreads();
+#endif
     path = PyUnicode_DecodeFSDefault(SvPV_nolen(directory));
     if (!path || PyList_Insert(PySys_GetObject("path"), 0, path) < 0) {
         Py_XDECREF(path);
