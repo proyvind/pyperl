@@ -61,7 +61,8 @@ PySVRV_New(SV* rv)
     self = (PySVRV *)type->tp_alloc(type, 0);
     if (self == NULL)
 	return NULL;
-    self->rv = SvREFCNT_inc(rv);
+    /* The caller may later assign another value to its Perl scalar. */
+    self->rv = newRV_inc(SvRV(rv));
 #ifdef MULTI_PERL
 	self->owned_by = ctx->perl;
 	ctx->perl->refcnt++;

@@ -115,7 +115,11 @@ then a C<perl.PerlError> exception will be raised.
 If the C<NAME> argument is simply "$", "@" or "%" then a new scalar,
 array or hash is created and a reference to it is returned.  This is
 much more efficient than using something like perl.eval("[]") to
-obtain an anonymous perl array reference.
+obtain an anonymous perl array reference. A Python reference keeps the
+referent alive independently of the Perl scalar it came from. Updating a
+referent from either language is visible in both. Assigning a different
+reference to a Perl argument leaves the Python object pointing to its
+original referent.
 
 =item perl.array( SEQUENCE )
 
