@@ -84,6 +84,8 @@ class TestPyPerlHashOp(unittest.TestCase):
         with self.assertRaisesRegex(perl.PerlError, "iteration failed"):
             len(mapping)
         with self.assertRaisesRegex(perl.PerlError, "iteration failed"):
+            bool(mapping)
+        with self.assertRaisesRegex(perl.PerlError, "iteration failed"):
             mapping.items()
         fail.__value__ = 0
         self.assertEqual(len(mapping), 2)

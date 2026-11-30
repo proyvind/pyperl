@@ -15,6 +15,7 @@ extern "C" {
 #endif
 #include "thrd_ctx.h"
 #include "svrv_object.h"
+#include "svrv_collections.h"
 #include "perlmodule.h"
 #include "lang_lock.h"
 #include "lang_map.h"
@@ -136,17 +137,14 @@ pyperl_reference_local(PySVRV *self)
 #endif
 }
 
-static int
-check_owner(PySVRV *self)
+int
+svrv_check_owner(PySVRV *self)
 {
     if (pyperl_reference_local(self))
         return 1;
     PyErr_SetString(PyExc_ValueError, "perl reference accessed in wrong thread");
     return 0;
 }
-
-#define CHECK_OWNED_PY do { if (!check_owner(self)) return NULL; } while (0)
-#define CHECK_OWNED_INT do { if (!check_owner(self)) return -1; } while (0)
 
 PyObject*
 PySVRV_New(SV* rv)
@@ -229,541 +227,6 @@ pysvrv_dealloc(PySVRV *self)
     type->tp_free((PyObject *)self);
     Py_DECREF(type);
 }
-
-
-static int
-hash_key_check(PyObject *key)
-{
-    if (!PyUnicode_Check(key) && !PyBytes_Check(key)) {
-        PyErr_SetString(PyExc_TypeError, "perl hash key must be string");
-        return 0;
-    }
-    if (PyUnicode_Check(key) && !PyUnicode_AsUTF8(key))
-        return 0;
-    return 1;
-}
-
-static Py_ssize_t array_find(AV *, PyObject *, bool);
-
-static int
-pysvrv_contains(PySVRV *self, PyObject *key)
-{
-    SV *value;
-    dCTXP;
-
-    CHECK_OWNED_INT;
-    SET_CUR_PERL;
-    value = SvRV(self->rv);
-    if (self->kind == SVt_PVAV) {
-        Py_ssize_t index = array_find((AV *)value, key, false);
-        if (index >= 0)
-            return 1;
-        return PyErr_Occurred() ? -1 : 0;
-    }
-    if (self->kind != SVt_PVHV) {
-        PyErr_SetString(PyExc_TypeError, "Perl reference is not a collection");
-        return -1;
-    }
-    if (!hash_key_check(key))
-        return -1;
-
-    PERL_LOCK;
-    SV *perl_key = pyo2sv(key);
-    PYTHON_UNLOCK;
-    int exists = try_hash_exists((HV *)value, perl_key);
-    SvREFCNT_dec(perl_key);
-    ENTER_PYTHON;
-    return exists;
-}
-
-static PyObject *
-pysvrv_has_key(PySVRV *self, PyObject *args)
-{
-    PyObject *key;
-    int exists;
-    if (!PyArg_ParseTuple(args, "O:has_key", &key))
-        return NULL;
-    exists = pysvrv_contains(self, key);
-    return exists < 0 ? NULL : PyBool_FromLong(exists);
-}
-
-static PyObject *
-hash_list(PySVRV *self, HashProjection projection)
-{
-    AV *entries;
-    PyObject *result = NULL;
-    dCTXP;
-
-    CHECK_OWNED_PY;
-    SET_CUR_PERL;
-    ENTER_PERL;
-    if (try_hash_entries((HV *)SvRV(self->rv), projection, &entries) == 0) {
-        SSize_t stride = projection == HASH_ITEMS ? 2 : 1;
-        SSize_t count = av_count(entries) / stride;
-        PYTHON_LOCK;
-        result = PyList_New(count);
-        for (SSize_t i = 0; result && i < count; i++) {
-            PyObject *item = sv2pyo(*av_fetch(entries, stride * i, 0));
-            if (item && projection == HASH_ITEMS) {
-                PyObject *key = item;
-                PyObject *value = sv2pyo(*av_fetch(entries, stride * i + 1, 0));
-                item = value ? PyTuple_Pack(2, key, value) : NULL;
-                Py_DECREF(key);
-                Py_XDECREF(value);
-            }
-            if (item)
-                PyList_SET_ITEM(result, i, item);
-            else
-                Py_CLEAR(result);
-        }
-        PYTHON_UNLOCK;
-        SvREFCNT_dec((SV *)entries);
-    }
-    ENTER_PYTHON;
-    return result;
-}
-
-static PyObject *
-pysvrv_keys(PySVRV *self, PyObject *ignored)
-{
-    return hash_list(self, HASH_KEYS);
-}
-
-static PyObject *
-pysvrv_values(PySVRV *self, PyObject *ignored)
-{
-    return hash_list(self, HASH_VALUES);
-}
-
-static PyObject *
-pysvrv_items(PySVRV *self, PyObject *ignored)
-{
-    return hash_list(self, HASH_ITEMS);
-}
-
-static int pysvrv_ass_sub(PySVRV *, PyObject *, PyObject *);
-
-static PyObject *
-pysvrv_update(PySVRV *self, PyObject *args)
-{
-    PyObject *mapping;
-    PyObject *dict;
-    PyObject *key, *value;
-    Py_ssize_t position = 0;
-    dCTXP;
-
-    CHECK_OWNED_PY;
-    if (!PyArg_ParseTuple(args, "O:update", &mapping))
-        return NULL;
-    dict = PyObject_CallOneArg((PyObject *)&PyDict_Type, mapping);
-    if (!dict)
-        return NULL;
-    while (PyDict_Next(dict, &position, &key, &value)) {
-        if (!hash_key_check(key)) {
-            Py_DECREF(dict);
-            return NULL;
-        }
-    }
-
-    SET_CUR_PERL;
-    position = 0;
-    while (PyDict_Next(dict, &position, &key, &value)) {
-        if (pysvrv_ass_sub(self, key, value) < 0) {
-            Py_DECREF(dict);
-            return NULL;
-        }
-    }
-    Py_DECREF(dict);
-    return Py_NewRef(Py_None);
-}
-
-static PyObject*
-pysvrv_clear(PySVRV *self, PyObject *args)
-{
-    dCTXP;
-
-    ASSERT_LOCK_PYTHON;
-    CHECK_OWNED_PY;
-
-    ENTER_PERL;
-    SET_CUR_PERL;
-
-    assert(self->kind == SVt_PVHV);
-    int status = try_hash_clear((HV *)SvRV(self->rv));
-
-    ENTER_PYTHON;
-    return status < 0 ? NULL : Py_NewRef(Py_None);
-}
-
-static PyObject *
-pysvrv_copy(PySVRV *self, PyObject *args)
-{
-    AV *entries;
-    PyObject *result = NULL;
-    dCTXP;
-
-    CHECK_OWNED_PY;
-    ENTER_PERL;
-    SET_CUR_PERL;
-    if (try_hash_entries((HV *)SvRV(self->rv), HASH_ITEMS, &entries) == 0) {
-        HV *copy = newHV();
-        SSize_t count = av_count(entries);
-        for (SSize_t i = 0; i < count; i += 2) {
-            SV *key = *av_fetch(entries, i, 0);
-            SV *value = SvREFCNT_inc(*av_fetch(entries, i + 1, 0));
-            if (!hv_store_ent(copy, key, value, 0))
-                SvREFCNT_dec(value);
-        }
-        SvREFCNT_dec((SV *)entries);
-        SV *reference = newRV_noinc((SV *)copy);
-        PYTHON_LOCK;
-        result = PySVRV_New(reference);
-        PYTHON_UNLOCK;
-        SvREFCNT_dec(reference);
-    }
-    ENTER_PYTHON;
-    return result;
-}
-
-static PyObject *
-hash_get(HV *hash, PyObject *key, PyObject *fallback)
-{
-    dCTXP;
-    if (!hash_key_check(key))
-        return NULL;
-
-    PERL_LOCK;
-    SV *perl_key = pyo2sv(key);
-    PYTHON_UNLOCK;
-    SV *value = NULL;
-    int status = try_hash_fetch(hash, perl_key, &value);
-    PYTHON_LOCK;
-    PyObject *item = status < 0 ? NULL :
-        value ? sv2pyo(value) : Py_XNewRef(fallback);
-    if (!item && !PyErr_Occurred())
-        PyErr_SetObject(PyExc_KeyError, key);
-    PYTHON_UNLOCK;
-    SvREFCNT_dec(value);
-    SvREFCNT_dec(perl_key);
-    ENTER_PYTHON;
-    return item;
-}
-
-static PyObject *
-pysvrv_get(PySVRV *self, PyObject *args)
-{
-    PyObject *key, *fallback = Py_None;
-    dCTXP;
-    CHECK_OWNED_PY;
-    SET_CUR_PERL;
-    if (!PyArg_ParseTuple(args, "O|O:get", &key, &fallback))
-        return NULL;
-    return hash_get((HV *)SvRV(self->rv), key, fallback);
-}
-
-/* NULL without an exception denotes an out-of-bounds index. */
-static PyObject *
-array_lookup(AV *array, Py_ssize_t index)
-{
-    dCTXP;
-    PERL_LOCK;
-    SET_CUR_PERL;
-    SSize_t size;
-    if (SvMAGICAL((SV *)array)) {
-        PYTHON_UNLOCK;
-        size = try_array_len(array);
-        PYTHON_LOCK;
-    } else {
-        size = av_count(array);
-    }
-    if (size >= 0 && index < 0)
-        index += size;
-    PyObject *item = index >= 0 && index < size ? pyperl_array_value(array, index) : NULL;
-    PERL_UNLOCK;
-    return item;
-}
-
-static PyObject *
-array_item(AV *array, Py_ssize_t index)
-{
-    PyObject *item = array_lookup(array, index);
-    if (!item && !PyErr_Occurred())
-        PyErr_SetString(PyExc_IndexError, "perl array index out of range");
-    return item;
-}
-
-static int
-mutate_array(PySVRV *self, Py_ssize_t offset, Py_ssize_t remove,
-             PyObject *items)
-{
-    dCTXP;
-    PERL_LOCK;
-    SET_CUR_PERL;
-    AV *av = (AV *)SvRV(self->rv);
-    AV *replacement = NULL;
-    if (items) {
-        replacement = newAV();
-        for (Py_ssize_t i = 0; i < PyTuple_GET_SIZE(items); i++)
-            av_push(replacement, pyo2sv(PyTuple_GET_ITEM(items, i)));
-    }
-    PYTHON_UNLOCK;
-    SSize_t size = try_array_len(av);
-    int status = -1;
-    if (size >= 0) {
-        if (offset < 0)
-            offset += size;
-        if (remove == 1 && (offset < 0 || offset >= size)) {
-            PYTHON_LOCK;
-            PyErr_SetString(PyExc_IndexError, "perl array index out of range");
-            PYTHON_UNLOCK;
-        }
-        else {
-            offset = Py_MIN(Py_MAX(offset, 0), size);
-            status = try_array_splice(av, offset, Py_MIN(remove, size - offset), replacement);
-        }
-    }
-    SvREFCNT_dec((SV *)replacement);
-    ENTER_PYTHON;
-    return status;
-}
-
-static PyObject *
-pysvrv_append(PySVRV *self, PyObject *value)
-{
-    dCTX;
-    CHECK_OWNED_PY;
-    PyObject *items = PyTuple_Pack(1, value);
-    if (!items)
-        return NULL;
-    int status = mutate_array(self, PY_SSIZE_T_MAX, 0, items);
-    Py_DECREF(items);
-    return status < 0 ? NULL : Py_NewRef(Py_None);
-}
-
-static PyObject *
-pysvrv_insert(PySVRV *self, PyObject *args)
-{
-    Py_ssize_t index;
-    PyObject *value;
-    PyObject *items;
-    dCTX;
-
-    CHECK_OWNED_PY;
-    if (!PyArg_ParseTuple(args, "nO:insert", &index, &value))
-        return NULL;
-    items = PyTuple_Pack(1, value);
-    if (!items)
-        return NULL;
-    int status = mutate_array(self, index, 0, items);
-    Py_DECREF(items);
-    return status < 0 ? NULL : Py_NewRef(Py_None);
-}
-
-static PyObject *
-pysvrv_extend(PySVRV *self, PyObject *args)
-{
-    PyObject *sequence;
-    PyObject *items;
-    dCTX;
-
-    CHECK_OWNED_PY;
-    if (!PyArg_ParseTuple(args, "O:extend", &sequence))
-        return NULL;
-    items = PySequence_Tuple(sequence);
-    if (!items)
-        return NULL;
-    int status = mutate_array(self, PY_SSIZE_T_MAX, 0, items);
-    Py_DECREF(items);
-    return status < 0 ? NULL : Py_NewRef(Py_None);
-}
-
-static PyObject *
-pysvrv_pop(PySVRV *self, PyObject *args)
-{
-    Py_ssize_t index = -1;
-    PyObject *item;
-    dCTXP;
-
-    CHECK_OWNED_PY;
-    SET_CUR_PERL;
-    if (!PyArg_ParseTuple(args, "|n:pop", &index))
-        return NULL;
-
-    PERL_LOCK;
-    item = array_item((AV *)SvRV(self->rv), index);
-    if (item && mutate_array(self, index, 1, NULL) < 0)
-        Py_CLEAR(item);
-    PERL_UNLOCK;
-    return item;
-}
-
-static Py_ssize_t
-array_find(AV *av, PyObject *value, bool count_matches)
-{
-    Py_ssize_t count = 0;
-    for (Py_ssize_t index = 0;; index++) {
-        PyObject *item = array_lookup(av, index);
-        if (!item)
-            return count_matches && !PyErr_Occurred() ? count : -1;
-        int equal = PyObject_RichCompareBool(item, value, Py_EQ);
-        Py_DECREF(item);
-        if (equal < 0)
-            return -1;
-        if (equal) {
-            if (!count_matches)
-                return index;
-            count++;
-        }
-    }
-}
-
-static PyObject *
-pysvrv_remove(PySVRV *self, PyObject *value)
-{
-    dCTXP;
-    CHECK_OWNED_PY;
-    SET_CUR_PERL;
-    PERL_LOCK;
-    Py_ssize_t index = array_find((AV *)SvRV(self->rv), value, false);
-    if (index < 0) {
-        PERL_UNLOCK;
-        if (!PyErr_Occurred())
-            PyErr_SetString(PyExc_ValueError, "perlarray.remove(x): x not in list");
-        return NULL;
-    }
-    int status = mutate_array(self, index, 1, NULL);
-    PERL_UNLOCK;
-    return status < 0 ? NULL : Py_NewRef(Py_None);
-}
-
-static PyObject *
-pysvrv_index(PySVRV *self, PyObject *value)
-{
-    dCTXP;
-    CHECK_OWNED_PY;
-    SET_CUR_PERL;
-    Py_ssize_t index = array_find((AV *)SvRV(self->rv), value, false);
-    if (index < 0) {
-        if (!PyErr_Occurred())
-            PyErr_SetString(PyExc_ValueError, "perlarray.index(x): x not in list");
-        return NULL;
-    }
-    return PyLong_FromSsize_t(index);
-}
-
-static PyObject *
-pysvrv_count(PySVRV *self, PyObject *value)
-{
-    dCTXP;
-    CHECK_OWNED_PY;
-    SET_CUR_PERL;
-    Py_ssize_t count = array_find((AV *)SvRV(self->rv), value, true);
-    return count < 0 ? NULL : PyLong_FromSsize_t(count);
-}
-
-static PyObject *
-replace_array(PySVRV *self, PyObject *list)
-{
-    PyObject *items = PyList_AsTuple(list);
-    if (!items)
-        return NULL;
-    int status = mutate_array(self, 0, PY_SSIZE_T_MAX, items);
-    Py_DECREF(items);
-    return status < 0 ? NULL : Py_NewRef(Py_None);
-}
-
-static PyObject *
-pysvrv_reverse(PySVRV *self, PyObject *ignored)
-{
-    dCTX;
-    CHECK_OWNED_PY;
-    PyObject *list = PySequence_List((PyObject *)self);
-    if (!list)
-        return NULL;
-    PyObject *result = PyList_Reverse(list) < 0 ? NULL : replace_array(self, list);
-    Py_DECREF(list);
-    return result;
-}
-
-static PyObject *
-pysvrv_sort(PySVRV *self, PyObject *args, PyObject *kwargs)
-{
-    dCTX;
-    CHECK_OWNED_PY;
-    PyObject *list = PySequence_List((PyObject *)self);
-    if (!list)
-        return NULL;
-    PyObject *sort = PyObject_GetAttrString(list, "sort");
-    PyObject *sorted = sort ? PyObject_Call(sort, args, kwargs) : NULL;
-    Py_XDECREF(sort);
-    PyObject *result = sorted ? replace_array(self, list) : NULL;
-    Py_XDECREF(sorted);
-    Py_DECREF(list);
-    return result;
-}
-
-/* only useful for debugging (and test suite) */
-static PyObject*
-pysvrv_av_alloc(PySVRV *self, PyObject *args)
-{
-    AV* av;
-    PyObject *t;
-    long left, middle, right;
-
-    dCTXP;
-
-    ASSERT_LOCK_PYTHON;
-    SET_CUR_PERL;
-    CHECK_OWNED_PY;
-
-
-    ENTER_PERL;
-    assert(SvTYPE(SvRV(self->rv)) == SVt_PVAV);
-    av = (AV*)SvRV(self->rv);
-
-    left = AvARRAY(av) - AvALLOC(av);  /* extra allocated at beginning */
-    middle = AvFILLp(av) + 1;          /* used */
-    right  = AvMAX(av) - AvFILLp(av);  /* extra allocated at end */
-
-    ENTER_PYTHON;
-    t = PyTuple_New(3);
-    if (t == NULL) 
-	return NULL;
-
-    PyTuple_SetItem(t, 0, PyLong_FromLong(left));
-    PyTuple_SetItem(t, 1, PyLong_FromLong(middle));
-    PyTuple_SetItem(t, 2, PyLong_FromLong(right));
-    ASSERT_LOCK_PYTHON;
-    return t;
-}
-
-
-static PyMethodDef hash_methods[] = {
-    /* mapp_methods */
-    {"has_key",	(PyCFunction)pysvrv_has_key, METH_VARARGS},
-    {"keys",	(PyCFunction)pysvrv_keys,    METH_NOARGS},
-    {"items",	(PyCFunction)pysvrv_items,   METH_NOARGS},
-    {"values",	(PyCFunction)pysvrv_values,  METH_NOARGS},
-    {"update",	(PyCFunction)pysvrv_update,  METH_VARARGS},
-    {"clear",	(PyCFunction)pysvrv_clear,   METH_NOARGS},
-    {"copy",	(PyCFunction)pysvrv_copy,    METH_NOARGS},
-    {"get",     (PyCFunction)pysvrv_get,     METH_VARARGS},
-    {NULL, NULL}
-};
-
-static PyMethodDef array_methods[] = {
-    {"append",	(PyCFunction)pysvrv_append,  METH_O},
-    {"insert",	(PyCFunction)pysvrv_insert,  METH_VARARGS},
-    {"extend",  (PyCFunction)pysvrv_extend,  METH_VARARGS},
-    {"pop",	(PyCFunction)pysvrv_pop,     METH_VARARGS},
-    {"remove",	(PyCFunction)pysvrv_remove,  METH_O},
-    {"index",	(PyCFunction)pysvrv_index,   METH_O},
-    {"count",	(PyCFunction)pysvrv_count,   METH_O},
-    {"reverse",	(PyCFunction)pysvrv_reverse, METH_NOARGS},
-    {"sort",	(PyCFunction)pysvrv_sort,    METH_VARARGS | METH_KEYWORDS},
-    {"av_alloc",(PyCFunction)pysvrv_av_alloc,METH_NOARGS},
-    {NULL, NULL} /* sentinel */
-};
 
 static PyObject *
 perl_class_name(pTHX_ SV *value)
@@ -850,7 +313,7 @@ pysvrv_getattro(PySVRV *self, PyObject *nameobj)
     } else {
         PERL_UNLOCK;
         if (!bound_method && (type == SVt_PVAV || type == SVt_PVHV)) {
-            PyMethodDef *methods = type == SVt_PVHV ? hash_methods : array_methods;
+            PyMethodDef *methods = type == SVt_PVHV ? svrv_hash_methods : svrv_array_methods;
             for (PyMethodDef *method = methods; method->ml_name; method++) {
                 if (strEQ(method->ml_name, name))
                     return PyCFunction_NewEx(method, (PyObject *)self, NULL);
@@ -1036,8 +499,8 @@ pysvrv_repr(PySVRV *self)
     return result;
 }
 
-static void
-type_error(char *msg, SV* sv)
+void
+svrv_type_error(const char *msg, SV* sv)
 {
     SV* tmp;
     dCTXP;
@@ -1059,81 +522,69 @@ type_error(char *msg, SV* sv)
     ASSERT_LOCK_PYTHON;
 }
 
+static Py_ssize_t
+reference_size(PySVRV *self, bool truth_test)
+{
+    dCTXP;
+    CHECK_OWNED_INT;
+    ENTER_PERL;
+    SET_CUR_PERL;
+    SV *value = SvRV(self->rv);
+    Py_ssize_t size;
+    switch (SvTYPE(value)) {
+    case SVt_PVAV:
+        size = try_array_len((AV *)value);
+        break;
+    case SVt_PVHV:
+        size = try_hash_len((HV *)value);
+        break;
+    default:
+        ENTER_PYTHON;
+        if (truth_test)
+            return 1;
+        svrv_type_error("Can't count", value);
+        return -1;
+    }
+    ENTER_PYTHON;
+    return size;
+}
 
 static Py_ssize_t
 pysvrv_length(PySVRV *self)
 {
-    SV* sv;
-    Py_ssize_t len;
-    dCTXP;
-
-    ASSERT_LOCK_PYTHON;
-    CHECK_OWNED_INT;
-
-    ENTER_PERL;
-    SET_CUR_PERL;
-    sv = SvRV(self->rv);
-    if (SvTYPE(sv) == SVt_PVAV) {
-	len = try_array_len((AV*)sv);
-    }
-    else if (SvTYPE(sv) == SVt_PVHV) {
-	len = try_hash_len((HV *)sv);
-    }
-    else {
-	ENTER_PYTHON;
-	type_error("Can't count", sv);
-	len = -1;
-	ENTER_PERL;  /* just so we can change back :-( */
-    }
-    ENTER_PYTHON;
-
-    ASSERT_LOCK_PYTHON;
-    return len;
+    return reference_size(self, false);
 }
 
 static int
 pysvrv_bool(PySVRV *self)
 {
-    SV* sv;
-    int v;
-    dCTXP;
-
-    ASSERT_LOCK_PYTHON;
-    CHECK_OWNED_INT;
-
-    ENTER_PERL;
-    SET_CUR_PERL;
-    sv = SvRV(self->rv);
-    if (SvTYPE(sv) == SVt_PVAV) {
-	SSize_t length = try_array_len((AV*)sv);
-	v = length < 0 ? -1 : length != 0;
-    }
-    else if (SvTYPE(sv) == SVt_PVHV) {
-	SSize_t length = try_hash_len((HV *)sv);
-	v = length < 0 ? -1 : length != 0;
-    }
-    else {
-	v = 1;
-    }
-    ENTER_PYTHON;
-
-    ASSERT_LOCK_PYTHON;
-    return v;
+    Py_ssize_t size = reference_size(self, true);
+    return size < 0 ? -1 : size != 0;
 }
 
+static int
+pysvrv_contains(PySVRV *self, PyObject *key)
+{
+    dCTXP;
+    CHECK_OWNED_INT;
+    SET_CUR_PERL;
+    switch (self->kind) {
+    case SVt_PVAV:
+        return svrv_array_contains((AV *)SvRV(self->rv), key);
+    case SVt_PVHV:
+        return svrv_hash_contains((HV *)SvRV(self->rv), key);
+    default:
+        PyErr_SetString(PyExc_TypeError, "Perl reference is not a collection");
+        return -1;
+    }
+}
 
 static PyObject *
 pysvrv_iter(PyObject *object)
 {
     PySVRV *self = (PySVRV *)object;
-    if (self->kind == SVt_PVHV) {
-        PyObject *keys = hash_list(self, HASH_KEYS);
-        if (!keys)
-            return NULL;
-        PyObject *iter = PyObject_GetIter(keys);
-        Py_DECREF(keys);
-        return iter;
-    }
+    if (self->kind == SVt_PVHV)
+        return svrv_hash_iter(self);
     CHECK_OWNED_PY;
     if (self->kind == SVt_PVAV)
         return PySeqIter_New(object);
@@ -1142,322 +593,38 @@ pysvrv_iter(PyObject *object)
 }
 
 static PyObject *
-pysvrv_item(PySVRV *self, Py_ssize_t index)
-{
-    SV* sv;
-    PyObject *item;
-    dCTX;
-
-    ASSERT_LOCK_PYTHON;
-    CHECK_OWNED_PY;
-
-    sv = SvRV(self->rv);
-    if (self->kind == SVt_PVAV) {
-	item = array_item((AV*)sv, index);
-    }
-    else {
-	type_error("Can't sequence index", sv);
-	item = NULL;
-    }
-
-    ASSERT_LOCK_PYTHON;
-    return item;
-}
-
-
-static PyObject *pysvrv_slice(PySVRV *, PyObject *);
-static int pysvrv_ass_slice(PySVRV *, PyObject *, PyObject *);
-
-static Py_ssize_t
-array_index_key(PyObject *key)
-{
-    if (!PyIndex_Check(key)) {
-        PyErr_SetString(PyExc_TypeError, "perl array index must be integer");
-        return -1;
-    }
-    return PyNumber_AsSsize_t(key, PyExc_IndexError);
-}
-
-static PyObject *
 pysvrv_subscript(PySVRV *self, PyObject *key)
 {
     dCTXP;
     CHECK_OWNED_PY;
     SET_CUR_PERL;
-
-    SV *value = SvRV(self->rv);
-    if (self->kind == SVt_PVAV) {
-        Py_ssize_t index;
-        if (PySlice_Check(key))
-            return pysvrv_slice(self, key);
-        index = array_index_key(key);
-        if (index == -1 && PyErr_Occurred())
-            return NULL;
-        return array_item((AV *)value, index);
+    switch (self->kind) {
+    case SVt_PVAV:
+        return svrv_array_subscript((AV *)SvRV(self->rv), key);
+    case SVt_PVHV:
+        return svrv_hash_get((HV *)SvRV(self->rv), key, NULL);
+    default:
+        svrv_type_error("Can't index", SvRV(self->rv));
+        return NULL;
     }
-    if (self->kind == SVt_PVHV)
-        return hash_get((HV *)value, key, NULL);
-
-    type_error("Can't index", value);
-    return NULL;
 }
 
 static int
 pysvrv_ass_sub(PySVRV *self, PyObject *key, PyObject *val)
 {
-    SV* sv;
-    int status;  /* return value */
     dCTXP;
-
-    ASSERT_LOCK_PYTHON;
     CHECK_OWNED_INT;
     SET_CUR_PERL;
-
-    sv = SvRV(self->rv);
-    if (self->kind == SVt_PVAV) {
-        AV *av = (AV *)sv;
-        Py_ssize_t index;
-        if (PySlice_Check(key))
-            return pysvrv_ass_slice(self, key, val);
-        index = array_index_key(key);
-        if (index == -1 && PyErr_Occurred())
-            return -1;
-        ENTER_PERL;
-        SSize_t size = try_array_len(av);
-        if (size < 0) {
-            ENTER_PYTHON;
-            return -1;
-        }
-        if (index < 0)
-            index += size;
-        if (index < 0 || index >= size) {
-            ENTER_PYTHON;
-            PyErr_SetString(PyExc_IndexError, "perl array assignment index out of range");
-            return -1;
-        }
-        if (val) {
-            PYTHON_LOCK;
-            SV *value = pyo2sv(val);
-            PYTHON_UNLOCK;
-            status = try_array_store(av, index, value);
-            SvREFCNT_dec(value);
-        } else {
-            status = try_array_splice(av, index, 1, NULL);
-        }
-        ENTER_PYTHON;
-        return status;
-    }
-    if (self->kind == SVt_PVHV) {
-        HV *hv = (HV *)sv;
-        if (!hash_key_check(key))
-            return -1;
-        PERL_LOCK;
-        SV *perl_key = pyo2sv(key);
-        SV *value = val ? pyo2sv(val) : NULL;
-        PYTHON_UNLOCK;
-        if (val)
-            status = try_hash_store(hv, perl_key, value);
-        else {
-            int found = try_hash_delete(hv, perl_key);
-            status = found > 0 ? 0 : -1;
-        }
-        SvREFCNT_dec(value);
-        SvREFCNT_dec(perl_key);
-        ENTER_PYTHON;
-        if (status < 0 && !PyErr_Occurred())
-            PyErr_SetObject(PyExc_KeyError, key);
-        return status;
-    }
-
-    type_error("Can't index", sv);
-    status = -1;
-    ASSERT_LOCK_PYTHON;
-    return status;
-}
-
-
-/* Snapshot Perl values before copying. This also preserves sparse entries
-   and lets tied fetches raise Python exceptions. */
-static int
-append_array_items(AV *destination, AV *source, Py_ssize_t start,
-                   Py_ssize_t step, Py_ssize_t count)
-{
-    for (Py_ssize_t i = 0; i < count; i++) {
-        SV *item = NULL;
-        if (try_array_fetch(source, start + i * step, &item) < 0)
-            return -1;
-        av_push(destination, item ? newSVsv_nomg(item) : newSV(0));
-        SvREFCNT_dec(item);
-    }
-    return 0;
-}
-
-static PyObject *
-finish_array(AV *array, int status)
-{
-    PyObject *result = NULL;
-    dCTXP;
-
-    if (status < 0)
-        SvREFCNT_dec((SV *)array);
-    else {
-        SV *reference = newRV_noinc((SV *)array);
-        PYTHON_LOCK;
-        result = PySVRV_New(reference);
-        PYTHON_UNLOCK;
-        SvREFCNT_dec(reference);
-    }
-    return result;
-}
-
-static PyObject *
-pysvrv_concat(PySVRV *self, PyObject *other)
-{
-    dCTXP;
-    CHECK_OWNED_PY;
-    SET_CUR_PERL;
-
-    if (!PySVRV_Check(other)) {
-        PyErr_SetString(PyExc_TypeError, "Perl array concatenation requires two Perl arrays");
-        return NULL;
-    }
-    if (!check_owner((PySVRV *)other))
-        return NULL;
-    ENTER_PERL;
-    AV *first = (AV *)SvRV(self->rv);
-    AV *second = (AV *)SvRV(((PySVRV *)other)->rv);
-    if (SvTYPE(first) != SVt_PVAV || SvTYPE(second) != SVt_PVAV) {
-        ENTER_PYTHON;
-        PyErr_SetString(PyExc_TypeError, "Perl array concatenation requires two Perl arrays");
-        return NULL;
-    }
-    AV *array = newAV();
-    SSize_t len = try_array_len(first);
-    int status = len < 0 ? -1 : append_array_items(array, first, 0, 1, len);
-    if (status == 0) {
-        len = try_array_len(second);
-        status = len < 0 ? -1 : append_array_items(array, second, 0, 1, len);
-    }
-    PyObject *result = finish_array(array, status);
-    ENTER_PYTHON;
-    return result;
-}
-
-static PyObject *
-pysvrv_repeat(PySVRV *self, Py_ssize_t count)
-{
-    dCTXP;
-    CHECK_OWNED_PY;
-    ENTER_PERL;
-    SET_CUR_PERL;
-
-    AV *source = (AV *)SvRV(self->rv);
-    if (SvTYPE(source) != SVt_PVAV) {
-        ENTER_PYTHON;
-        type_error("Can't repeat", (SV *)source);
-        return NULL;
-    }
-    SSize_t length = try_array_len(source);
-    if (length < 0) {
-        ENTER_PYTHON;
-        return NULL;
-    }
-    if (length > 0 && count > PY_SSIZE_T_MAX / length) {
-        ENTER_PYTHON;
-        return PyErr_NoMemory();
-    }
-    AV *array = newAV();
-    int status = 0;
-    if (length > 0 && count > 0) {
-        status = append_array_items(array, source, 0, 1, length);
-        for (Py_ssize_t i = 1; i < count && status == 0; i++)
-            status = append_array_items(array, array, 0, 1, length);
-    }
-    PyObject *result = finish_array(array, status);
-    ENTER_PYTHON;
-    return result;
-}
-
-static PyObject *
-pysvrv_slice(PySVRV *self, PyObject *slice)
-{
-    Py_ssize_t start, stop, step;
-    dCTXP;
-
-    if (PySlice_Unpack(slice, &start, &stop, &step) < 0)
-        return NULL;
-    ENTER_PERL;
-    AV *source = (AV *)SvRV(self->rv);
-    SSize_t length = try_array_len(source);
-    if (length < 0) {
-        ENTER_PYTHON;
-        return NULL;
-    }
-    Py_ssize_t count = PySlice_AdjustIndices(length, &start, &stop, step);
-    AV *array = newAV();
-    int status = append_array_items(array, source, start, step, count);
-    PyObject *result = finish_array(array, status);
-    ENTER_PYTHON;
-    return result;
-}
-
-static int
-pysvrv_ass_slice(PySVRV *self, PyObject *slice, PyObject *value)
-{
-    Py_ssize_t start, stop, step;
-    dCTXP;
-
-    if (PySlice_Unpack(slice, &start, &stop, &step) < 0)
-        return -1;
-    PyObject *items = value ? PySequence_Tuple(value) : NULL;
-    if (value && !items)
-        return -1;
-
-    ENTER_PERL;
-    AV *av = (AV *)SvRV(self->rv);
-    Py_ssize_t size = try_array_len(av);
-    PYTHON_LOCK;
-    if (size < 0) {
-        PERL_UNLOCK;
-        Py_XDECREF(items);
+    switch (self->kind) {
+    case SVt_PVAV:
+        return svrv_array_assign((AV *)SvRV(self->rv), key, val);
+    case SVt_PVHV:
+        return svrv_hash_assign((HV *)SvRV(self->rv), key, val);
+    default:
+        svrv_type_error("Can't index", SvRV(self->rv));
         return -1;
     }
-    Py_ssize_t removed = PySlice_AdjustIndices(size, &start, &stop, step);
-    Py_ssize_t added = items ? PyTuple_GET_SIZE(items) : 0;
-    if (items && step != 1 && added != removed) {
-        PERL_UNLOCK;
-        PyErr_Format(PyExc_ValueError,
-                     "attempt to assign sequence of size %zd to extended slice of size %zd",
-                     added, removed);
-        Py_DECREF(items);
-        return -1;
-    }
-    AV *replacement = newAV();
-    for (Py_ssize_t i = 0; i < added; i++)
-        av_push(replacement, pyo2sv(PyTuple_GET_ITEM(items, i)));
-    PYTHON_UNLOCK;
-
-    int status = 0;
-    if (step == 1)
-        status = try_array_splice(av, start, removed, replacement);
-    else if (items) {
-        for (Py_ssize_t i = 0; i < added && status == 0; i++)
-            status = try_array_store(av, start + i * step, *av_fetch(replacement, i, 0));
-    }
-    else if (removed) {
-        if (step > 0) {
-            start += (removed - 1) * step;
-            step = -step;
-        }
-        for (Py_ssize_t i = 0; i < removed && status == 0; i++)
-            status = try_array_splice(av, start + i * step, 1, NULL);
-    }
-    SvREFCNT_dec((SV *)replacement);
-    ENTER_PYTHON;
-    Py_XDECREF(items);
-    return status;
 }
-
 
 static PyType_Slot reference_slots[] = {
     {Py_tp_dealloc, pysvrv_dealloc},
@@ -1471,9 +638,9 @@ static PyType_Slot reference_slots[] = {
     {Py_mp_subscript, pysvrv_subscript},
     {Py_mp_ass_subscript, pysvrv_ass_sub},
     {Py_sq_length, pysvrv_length},
-    {Py_sq_concat, pysvrv_concat},
-    {Py_sq_repeat, pysvrv_repeat},
-    {Py_sq_item, pysvrv_item},
+    {Py_sq_concat, svrv_array_concat},
+    {Py_sq_repeat, svrv_array_repeat},
+    {Py_sq_item, svrv_array_item},
     {Py_sq_contains, pysvrv_contains},
     {0, NULL},
 };
@@ -1493,4 +660,3 @@ pyperl_reference_type(PyObject *module)
 #ifdef __cplusplus
 }
 #endif
-
