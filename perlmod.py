@@ -65,7 +65,6 @@ Python import syntax preserves Perl package capitalization:
    print(md5_hex(b"abc"))
 """
 
-import re
 import sys
 import types
 
@@ -166,7 +165,9 @@ class _PerlPackageFinder:
     """Expose Perl packages only below the perlmod namespace."""
 
     def find_module(self, fullname, path=None):
-        if re.match(r"^perlmod(?:\.[A-Za-z_][A-Za-z_0-9]*)+\Z", fullname):
+        parts = fullname.split(".")
+        if (len(parts) > 1 and parts[0] == "perlmod"
+                and all(part.isidentifier() for part in parts[1:])):
             return self
         return None
 

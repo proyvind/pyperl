@@ -26,6 +26,44 @@ class PerlPackageImports(Case):
 
         self.assertEqual(start(import_in_worker).result(), expected)
 
+    def test_unicode_packages_symbols_and_exports(self):
+        source = """use utf8;
+            package Måne;
+            our @EXPORT = ("øk");
+            our $ø = 21;
+            our @målinger = (3, 4);
+            our %tall = (svar => 42);
+            sub øk { $_[0] + 1 }
+            sub 温度 { 19 }
+            1;
+        """
+        # Use an @INC hook so the test works with any filesystem encoding.
+        loader = perl.eval(r'''sub {
+            my ($file, $source) = @_;
+            utf8::encode($source);
+            my $hook = sub { return $_[1] eq $file ? \$source : undef };
+            unshift @INC, $hook;
+            return $hook;
+        }''')("Måne.pm", source)
+        try:
+            self.assertTrue(perl.require("Måne"))
+        finally:
+            perl.eval("sub { @INC = grep { $_ ne $_[0] } @INC }")(loader)
+        from perlmod.Måne import øk
+        self.assertEqual(øk(41), 42)
+        self.assertTrue(perl.defined("Måne::øk"))
+        self.assertEqual(perl.get_ref("&Måne::温度")(), 19)
+        self.assertEqual(perl.get_ref("Måne::øk")(3), 4)
+        self.assertEqual(perl.get_ref("$Måne::ø").__value__, 21)
+        self.assertEqual(list(perl.get_ref("@Måne::målinger")), [3, 4])
+        self.assertEqual(perl.get_ref("%Måne::tall")["svar"], 42)
+        self.assertFalse(perl.defined("@Måne::savnes"))
+        perl.get_ref("@Måne::ny", create=True).append(7)
+        self.assertEqual(perl.eval("use utf8; $Måne::ny[0]"), 7)
+        for lookup in (perl.defined, perl.get_ref):
+            with self.assertRaisesRegex(perl.PerlError, "Missing identifier"):
+                lookup("")
+
     def test_namespace_exports_and_missing_dependency(self):
         with temporary_directory() as directory:
             namespace = os.path.join(directory, "PyPerlImportFixture")
