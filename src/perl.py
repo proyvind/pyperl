@@ -7,9 +7,6 @@ from _pyperl_bootstrap import perl_library
 
 
 def _native_module(path):
-    if sys.version_info < (3, 5):
-        import imp
-        return imp.load_dynamic(__name__, path)
     from importlib.machinery import ExtensionFileLoader, ModuleSpec
 
     loader = ExtensionFileLoader(__name__, path)
@@ -36,7 +33,7 @@ def _load_bridge():
         raise ImportError("Cannot find the PyPerl extension in " + directory)
 
     dll_directory = None
-    if os.name == "nt" and hasattr(os, "add_dll_directory"):
+    if os.name == "nt":
         import shutil
         executable = shutil.which(os.environ.get("PERL", "perl"))
         if executable:
@@ -55,8 +52,7 @@ def _load_bridge():
                 sys.setdlopenflags(flags)
         else:
             module = _native_module(path)
-        if sys.version_info >= (3, 5):
-            module.__spec__.loader.exec_module(module)
+        module.__spec__.loader.exec_module(module)
     except BaseException:
         if dll_directory is not None:
             dll_directory.close()
@@ -66,9 +62,4 @@ def _load_bridge():
     return module
 
 
-def _install(original):
-    # Older importers clear a replaced module's globals as soon as it dies.
-    sys.modules[original.__name__] = _load_bridge()
-
-
-_install(sys.modules[__name__])
+sys.modules[__name__] = _load_bridge()

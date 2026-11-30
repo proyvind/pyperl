@@ -1,7 +1,6 @@
 import pickle
 import threading
 import unittest
-from tests.compat import Case
 import weakref
 from tests.thread_helpers import TEST_TIMEOUT, start
 
@@ -9,7 +8,7 @@ import perl
 import perlpickle  # Registers the reducer for Perl references.
 
 
-class TestBridge(Case):
+class TestBridge(unittest.TestCase):
     def test_unicode_class_and_method_names(self):
         obj = perl.eval("""
             use utf8;

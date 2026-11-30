@@ -1,22 +1,10 @@
 import asyncio
 import sys
-from tests.compat import Case
+import unittest
 import perl
 
 
-def run_async(awaitable):
-    if hasattr(asyncio, "run"):
-        return asyncio.run(awaitable)
-    loop = asyncio.new_event_loop()
-    try:
-        asyncio.set_event_loop(loop)
-        return loop.run_until_complete(awaitable)
-    finally:
-        asyncio.set_event_loop(None)
-        loop.close()
-
-
-class AsyncProtocols(Case):
+class AsyncProtocols(unittest.TestCase):
     def test_byte_strings_are_scoped_to_the_async_task(self):
         echo = perl.eval("sub { $_[0] }")
 
@@ -36,7 +24,7 @@ class AsyncProtocols(Case):
         async def run():
             await asyncio.gather(binary(), legacy())
 
-        run_async(run())
+        asyncio.run(run())
 
     def test_aiter_and_anext_from_perl(self):
         class Stream:
@@ -56,7 +44,7 @@ class AsyncProtocols(Case):
             with self.assertRaises(StopAsyncIteration):
                 await advance(stream)
 
-        run_async(run())
+        asyncio.run(run())
         with self.assertRaises(TypeError):
             begin(1)
 
@@ -74,7 +62,7 @@ class AsyncProtocols(Case):
                 wait(pending)
             self.assertEqual(await pending, 42)
 
-        run_async(already_running())
+        asyncio.run(already_running())
         if sys.version_info >= (3, 11):
             group = ExceptionGroup("example", [ValueError("member")])
 
@@ -122,7 +110,7 @@ class AsyncProtocols(Case):
             use Python qw(async_for);
             sub { my ($it, $visit) = @_; async_for($it, sub { $visit->($_[0]) }) }
         """)
-        run_async(consume(Stream(), visit))
+        asyncio.run(consume(Stream(), visit))
         self.assertEqual(events, [(step, n) for n in range(3) for step in ("yield", "visit")])
         seen = []
         perl.eval("sub { Python::await($_[0]) }")(consume(Stream(), seen.append))
@@ -161,5 +149,5 @@ class AsyncProtocols(Case):
             with self.assertRaises(asyncio.CancelledError):
                 await task
 
-        run_async(run())
+        asyncio.run(run())
         self.assertEqual(events, ["exit", "perl callback", "exit", "exit"])

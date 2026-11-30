@@ -1,5 +1,4 @@
 import unittest
-from tests.compat import Case, SkipTest
 
 import dbi
 import dbi2
@@ -8,7 +7,7 @@ import perl
 SQLITE = "dbi:SQLite:dbname=:memory:"
 
 
-class TestDBIAdapters(Case):
+class TestDBIAdapters(unittest.TestCase):
     def setUp(self):
         for module in ("DBI", "DBD::SQLite"):
             try:
@@ -16,7 +15,7 @@ class TestDBIAdapters(Case):
             except perl.PerlError as error:
                 file = module.replace("::", "/") + ".pm"
                 if "Can't locate %s " % file in str(error):
-                    raise SkipTest("optional Perl module %s is missing" % module) from error
+                    raise unittest.SkipTest("optional Perl module %s is missing" % module) from error
                 raise
 
     def test_raw_dbi(self):

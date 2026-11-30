@@ -3,14 +3,13 @@ import subprocess
 from tests.thread_helpers import TEST_TIMEOUT, temporary_directory
 import threading
 import unittest
-from tests.compat import Case, skip_if
 
 import perl
 from _pyperl_bootstrap import perl_library
 
 
-class PerlHostTests(Case):
-    @skip_if(not perl.BOOT_FROM_PERL, "requires an embedding build")
+class PerlHostTests(unittest.TestCase):
+    @unittest.skipIf(not perl.BOOT_FROM_PERL, "requires an embedding build")
     def test_perl_hosts_python(self):
         source = r"""
 use strict;

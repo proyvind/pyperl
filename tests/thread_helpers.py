@@ -1,10 +1,8 @@
 """Small thread and temporary-directory helpers usable by the historical TAP suite."""
 
-from contextlib import contextmanager
 import os
-import shutil
 import sys
-import tempfile
+from tempfile import TemporaryDirectory as temporary_directory
 import threading
 
 
@@ -39,15 +37,6 @@ class Task:
 
 def start(function, *args):
     return Task(function, args)
-
-
-@contextmanager
-def temporary_directory():
-    path = tempfile.mkdtemp()
-    try:
-        yield path
-    finally:
-        shutil.rmtree(path)
 
 
 def tap(line):

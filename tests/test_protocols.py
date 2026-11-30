@@ -1,13 +1,9 @@
 from contextlib import contextmanager
-import sys
-from tests.compat import Case
+import unittest
 import perl
 
-if sys.version_info >= (3, 5):
-    from tests.async_cases import AsyncProtocols
 
-
-class BridgeProtocols(Case):
+class BridgeProtocols(unittest.TestCase):
     def test_eval_uses_perl_context_and_unicode_source(self):
         source = 'sub { defined wantarray ? (wantarray ? (2, 4) : "øy") : () }->()'
         self.assertEqual(perl.eval(source), "øy")
@@ -22,25 +18,6 @@ class BridgeProtocols(Case):
         self.assertEqual(perl.eval('length("Ø🌍")'), 2)
         with self.assertRaisesRegex(perl.PerlError, "bad list"):
             perl.eval_tuple('die "bad list"')
-
-    def test_await_on_historical_python(self):
-        if sys.version_info >= (3, 5):
-            self.skipTest("native coroutine tests cover this runtime")
-        wait = perl.eval("sub { Python::await($_[0]) }")
-        if sys.version_info < (3, 4):
-            with self.assertRaises(NotImplementedError):
-                wait(None)
-            return
-        import asyncio
-        loop = asyncio.new_event_loop()
-        try:
-            asyncio.set_event_loop(loop)
-            future = asyncio.Future(loop=loop)
-            loop.call_soon(future.set_result, 42)
-            self.assertEqual(wait(future), 42)
-        finally:
-            asyncio.set_event_loop(None)
-            loop.close()
 
     def test_mapping_iteration_and_sequence_iteration(self):
         mapping = perl.eval('{ "a" => 1, "ø" => 2 }')
@@ -62,22 +39,16 @@ class BridgeProtocols(Case):
         self.assertIs(type(echo(1)), int)
 
     def test_positional_only_and_keyword_only_arguments(self):
-        if sys.version_info >= (3, 8):
-            namespace = {}
-            exec("def scale(value, /, *, factor): return value * factor", namespace)
-            scale = namespace["scale"]
-        else:
-            def scale(value, *, factor):
-                return value * factor
+        def scale(value, /, *, factor):
+            return value * factor
 
         for body in ('$_[0]->(6, Python::KW(factor => 7))',
                      'Python::funcall($_[0], 6, *factor => 7)'):
             self.assertEqual(perl.eval("sub { " + body + " }")(scale), 42)
         with self.assertRaises(TypeError):
             perl.eval("sub { $_[0]->(6, 7) }")(scale)
-        if sys.version_info >= (3, 8):
-            with self.assertRaises(TypeError):
-                perl.eval("sub { $_[0]->(Python::KW(value => 2, factor => 3)) }")(scale)
+        with self.assertRaises(TypeError):
+            perl.eval("sub { $_[0]->(Python::KW(value => 2, factor => 3)) }")(scale)
 
     def test_iterators_and_context_manager_cleanup(self):
         self.assertEqual(perl.eval("""
