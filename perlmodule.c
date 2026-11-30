@@ -229,7 +229,7 @@ call_context(PyObject *value)
 }
 
 PyObject *
-call_perl(const char *method, SV *object, I32 context,
+call_perl(PyObject *method, SV *object, I32 context,
           PyObject *args, PyObject *kwargs)
 {
     PyObject *method_name = NULL;
@@ -257,7 +257,7 @@ call_perl(const char *method, SV *object, I32 context,
         }
     }
 
-    if (method && !*method) {
+    if (method == Py_None || (method && PyUnicode_GET_LENGTH(method) == 0)) {
         Py_ssize_t length;
         if (argc < (object ? 1 : 2)) {
             PyErr_SetString(PerlError, "Need both a method name and a object/class");
@@ -266,13 +266,14 @@ call_perl(const char *method, SV *object, I32 context,
         method_name = PyObject_Str(PyTuple_GET_ITEM(args, 0));
         if (!method_name)
             return NULL;
-        method = PyUnicode_AsUTF8AndSize(method_name, &length);
-        if (!method || memchr(method, '\0', length)) {
-            if (method)
+        const char *text = PyUnicode_AsUTF8AndSize(method_name, &length);
+        if (!text || memchr(text, '\0', length)) {
+            if (text)
                 PyErr_SetString(PyExc_ValueError, "Perl method name contains a null byte");
             Py_DECREF(method_name);
             return NULL;
         }
+        method = method_name;
         first_argument = 1;
     }
     else if (method && !object && !argc) {
@@ -300,7 +301,9 @@ call_perl(const char *method, SV *object, I32 context,
     ENTER;
     SAVETMPS;
     save_scalar(PL_errgv);
-    if (owns_function)
+    if (method)
+        function = sv_2mortal(pyo2sv(method));
+    else if (owns_function)
         function = sv_2mortal(pyo2sv(PyTuple_GET_ITEM(args, 0)));
     PUSHMARK(SP);
     if (object)
@@ -321,8 +324,7 @@ call_perl(const char *method, SV *object, I32 context,
     PUTBACK;
     PYTHON_UNLOCK;
 
-    returned = method ? call_method(method, context | G_EVAL)
-                      : call_sv(function, context | G_EVAL);
+    returned = call_sv(function, context | G_EVAL | (method ? G_METHOD : 0));
     PYTHON_LOCK;
     result = consume_result(aTHX_ returned, context);
 
@@ -428,7 +430,7 @@ restore_unsafe_env(thread_ctx *ctx)
 
 
 static PyObject *
-unsafe_call_perl(const char *method, SV* obj, I32 gimme,
+unsafe_call_perl(PyObject *method, SV* obj, I32 gimme,
          PyObject *args,
          PyObject *keywds)
 {
@@ -474,14 +476,14 @@ call_tuple(PyObject *self, PyObject *args, PyObject *keywds)
 static PyObject *
 callm(PyObject *self, PyObject *args, PyObject *keywds)
 {
-    return CALL_PERL("", 0, G_SCALAR, args, keywds);
+    return CALL_PERL(Py_None, 0, G_SCALAR, args, keywds);
 }
 
 
 static PyObject *
 callm_tuple(PyObject *self, PyObject *args, PyObject *keywds)
 {
-    return CALL_PERL("", 0, G_ARRAY, args, keywds);
+    return CALL_PERL(Py_None, 0, G_ARRAY, args, keywds);
 }
 
 
