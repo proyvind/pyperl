@@ -114,13 +114,7 @@ class cursor:
         self.description = None
         self.types = ()
         self._batch_rows = None
-
-    def _statement(self):
-        if self.dbh is None:
-            raise InterfaceError("cursor is closed")
-        if self.sth is None:
-            raise ProgrammingError("no statement has been executed")
-        return self.sth
+        self._fetchrow = None
 
     def _prepare(self, operation):
         if self.dbh is None:
@@ -128,6 +122,7 @@ class cursor:
         if self.sth is not None:
             self.sth.finish()
         self.sth = None
+        self._fetchrow = None
         self.description = None
         self._batch_rows = None
         self.types = ()
@@ -167,9 +162,19 @@ class cursor:
         if not names:
             return
         types = tuple(self.sth["TYPE"] or ())
-        precisions = tuple(self.sth["PRECISION"] or ())
-        scales = tuple(self.sth["SCALE"] or ())
-        nullable = tuple(self.sth["NULLABLE"] or ())
+
+        def optional_metadata(attribute):
+            # Some drivers raise on metadata for expressions without a source column.
+            try:
+                values = self.sth[attribute]
+            except perl.PerlError:
+                return ()
+            return tuple(values or ())
+
+        precisions = optional_metadata("PRECISION")
+        scales = optional_metadata("SCALE")
+        nullable = optional_metadata("NULLABLE")
+        null_flags = {0: False, "0": False, "": False, 1: True, "1": True}
 
         def at(values, index):
             return values[index] if index < len(values) else None
@@ -177,15 +182,19 @@ class cursor:
         self.types = tuple(_column_type(at(types, i)) for i in range(len(names)))
         self.description = [
             (name, self.types[i][0], None, None,
-             at(precisions, i), at(scales, i), at(nullable, i))
+             at(precisions, i), at(scales, i), null_flags.get(at(nullable, i)))
             for i, name in enumerate(names)
         ]
+        self._fetchrow = self.sth.fetchrow_tuple
 
     def fetchone(self):
-        statement = self._statement()
-        if self.description is None:
+        if self._fetchrow is None:
+            if self.dbh is None:
+                raise InterfaceError("cursor is closed")
+            if self.sth is None:
+                raise ProgrammingError("no statement has been executed")
             raise ProgrammingError("the statement has no result set")
-        row = statement.fetchrow_tuple()
+        row = self._fetchrow()
         if not row:
             return None
         return [
@@ -214,6 +223,7 @@ class cursor:
 
     def close(self):
         statement = self.sth
+        self._fetchrow = None
         self.sth = None
         self.dbh = None
         if statement is not None:

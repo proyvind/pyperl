@@ -11,7 +11,7 @@
 
 typedef enum {
     ARRAY_LENGTH, ARRAY_FETCH, ARRAY_STORE, ARRAY_SPLICE,
-    HASH_FETCH, HASH_STORE, HASH_EXISTS, HASH_DELETE, HASH_CLEAR, HASH_ENTRIES,
+    HASH_FETCH, HASH_STORE, HASH_EXISTS, HASH_DELETE, HASH_CLEAR, HASH_LENGTH, HASH_ENTRIES,
     SCALAR_FETCH, SCALAR_STORE, BLESS
 } Operation;
 
@@ -24,7 +24,7 @@ typedef struct {
     SSize_t removed;
     SSize_t length;
     int found;
-    bool need_values;
+    HashProjection projection;
     SV *item;
 } Request;
 
@@ -90,13 +90,21 @@ XS_INTERNAL(run_request)
     case HASH_CLEAR:
         hv_clear((HV *)target);
         break;
+    case HASH_LENGTH:
+        hv_iterinit((HV *)target);
+        while (hv_iternext((HV *)target))
+            request->length++;
+        break;
     case HASH_ENTRIES: {
         AV *entries = (AV *)sv_2mortal((SV *)newAV());
         hv_iterinit((HV *)target);
         while ((entry = hv_iternext((HV *)target))) {
-            av_push(entries, newSVsv(hv_iterkeysv(entry)));
-            SV *item = request->need_values ? hv_iterval((HV *)target, entry) : NULL;
-            av_push(entries, item ? newSVsv(item) : newSV(0));
+            if (request->projection != HASH_VALUES)
+                av_push(entries, newSVsv(hv_iterkeysv(entry)));
+            if (request->projection != HASH_KEYS) {
+                SV *value = hv_iterval((HV *)target, entry);
+                av_push(entries, value ? newSVsv(value) : newSV(0));
+            }
         }
         request->item = SvREFCNT_inc((SV *)entries);
         break;
@@ -201,10 +209,10 @@ try_array_splice(AV *av, SSize_t start, SSize_t removed, AV *replacement)
 }
 
 int
-try_hash_entries(HV *hash, bool values, AV **items)
+try_hash_entries(HV *hash, HashProjection projection, AV **items)
 {
     Request request = {
-        .operation = HASH_ENTRIES, .target = (SV *)hash, .need_values = values
+        .operation = HASH_ENTRIES, .target = (SV *)hash, .projection = projection
     };
     int status = try_request(&request);
     *items = (AV *)request.item;
@@ -214,14 +222,10 @@ try_hash_entries(HV *hash, bool values, AV **items)
 SSize_t
 try_hash_len(HV *hv)
 {
-    AV *entries;
     if (!SvTIED_mg((SV *)hv, PERL_MAGIC_tied))
         return HvUSEDKEYS(hv);
-    if (try_hash_entries(hv, false, &entries) < 0)
-        return -1;
-    SSize_t length = av_count(entries) / 2;
-    SvREFCNT_dec((SV *)entries);
-    return length;
+    Request request = {.operation = HASH_LENGTH, .target = (SV *)hv};
+    return try_request(&request) == 0 ? request.length : -1;
 }
 
 int

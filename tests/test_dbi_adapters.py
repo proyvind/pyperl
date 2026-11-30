@@ -30,6 +30,31 @@ class TestDBIAdapters(unittest.TestCase):
         self.assertEqual(statement.fetchrow_tuple(), ())
         statement.finish()
 
+    def test_fetch_after_replacing_the_statement(self):
+        connection = dbi2.connect(SQLITE)
+        self.addCleanup(connection.close)
+        cursor = connection.cursor()
+        self.addCleanup(cursor.close)
+        with self.assertRaisesRegex(dbi2.ProgrammingError, "no statement"):
+            cursor.fetchone()
+        cursor.execute("SELECT 'first' AS value UNION ALL SELECT 'second'")
+        self.assertIsNone(cursor.description[0][6])
+        self.assertEqual(cursor.fetchone(), ["first"])
+        cursor.execute("SELECT 'replacement'")
+        self.assertEqual(cursor.fetchall(), [["replacement"]])
+        cursor.execute("CREATE TABLE fresh (id INTEGER)")
+        with self.assertRaisesRegex(dbi2.ProgrammingError, "no result set"):
+            cursor.fetchone()
+        cursor.execute("SELECT 4")
+        with self.assertRaises(dbi2.DatabaseError):
+            cursor.execute("SELECT FROM")
+        with self.assertRaises(dbi2.ProgrammingError):
+            cursor.fetchone()
+        cursor.execute("SELECT 5")
+        cursor.close()
+        with self.assertRaisesRegex(dbi2.InterfaceError, "closed"):
+            cursor.fetchone()
+
     def test_dbapi_parameters_metadata_and_transactions(self):
         connection = dbi2.connect(SQLITE)
         self.addCleanup(connection.close)
