@@ -24,6 +24,8 @@ jobs:
       - run: python setup.py build_ext --inplace
       - run: python -X faulthandler -m unittest discover -v
       - run: PYTHONPATH="$PWD" PYTHONUNBUFFERED=1 prove --exec "python -X faulthandler" t/*.py
+      - run: PYPERL_BOOT_FROM_PERL=1 python setup.py build_ext --inplace
+      - run: python -X faulthandler -m unittest tests.test_perl_host -v
       - run: python setup.py sdist --formats=gztar
       - run: python -m pip wheel --no-build-isolation --no-deps --wheel-dir /tmp/pyperl-wheel dist/*.tar.gz
       - run: |
@@ -37,3 +39,33 @@ jobs:
           assert perl.eval("6 * 7") == 42
           assert perl.eval("sub { Python::funcall($_[0]) }")(lambda: 42) == 42
           PY
+
+  cygwin:
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        multi-perl: ['0', '1']
+    env:
+      PYPERL_MULTI_PERL: ${{ matrix.multi-perl }}
+      PYPERL_BOOT_FROM_PERL: '1'
+    steps:
+      - run: git config --global core.autocrlf input
+      - uses: actions/checkout@v4
+      - uses: cygwin/cygwin-install-action@5a1b0cd107181fa6bb6bf3f90d500f4fb3132f18 # v7
+        with:
+          install-dir: 'C:\cygwin'
+          packages: |
+            gcc-core
+            perl
+            perl-DBI
+            perl-DBD-SQLite
+            python312-devel
+            python312-setuptools
+      - shell: 'C:\cygwin\bin\bash.exe --noprofile --norc -eo pipefail {0}'
+        run: |
+          export PATH="/usr/bin:$PATH"
+          cd "$(cygpath -u "$GITHUB_WORKSPACE")"
+          python3.12 setup.py build_ext --inplace
+          python3.12 -X faulthandler -m unittest discover -v
+          PYTHONPATH="$PWD" PYTHONUNBUFFERED=1 prove --exec 'python3.12 -X faulthandler' t/*.py

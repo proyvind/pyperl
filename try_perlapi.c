@@ -1,8 +1,8 @@
 /* Operations that can invoke Perl magic need a Perl eval frame. */
+#include <Python.h>
 #include <EXTERN.h>
 #include <perl.h>
 #include <XSUB.h>
-#include <Python.h>
 
 #include "lang_lock.h"
 #include "thrd_ctx.h"
@@ -28,7 +28,7 @@ typedef struct {
     SV *item;
 } Request;
 
-static XS(run_request)
+XS_INTERNAL(run_request)
 {
     Request *request = CvXSUBANY(cv).any_ptr;
     SV *target = request->target;

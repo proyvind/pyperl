@@ -5,9 +5,9 @@
  *
  */
 
+#include <Python.h>
 #include <EXTERN.h>
 #include <perl.h>
-#include <Python.h>
 
 #include "thrd_ctx.h"
 #include "perlmodule.h"
@@ -24,6 +24,21 @@ set_thread_ctx(thread_ctx *ctx)
 #endif
 }
 
+static thread_ctx *
+initialize_thread_ctx(PerlInterpreter *host)
+{
+    thread_ctx *ctx = PyMem_RawCalloc(1, sizeof(*ctx));
+    refcounted_perl *owner = PyMem_RawCalloc(1, sizeof(*owner));
+    if (!ctx || !owner)
+        Py_FatalError("Cannot allocate a PyPerl thread context");
+    ctx->perl = owner;
+    owner->host_owned = host != NULL;
+    owner->my_perl = host ? host : new_perl();
+    if (!owner->my_perl || set_thread_ctx(ctx))
+        Py_FatalError("Cannot initialize a PyPerl thread context");
+    return ctx;
+}
+
 thread_ctx *
 get_thread_ctx(void)
 {
@@ -32,19 +47,7 @@ get_thread_ctx(void)
 #else
     thread_ctx *ctx = pthread_getspecific(thrd_ctx_key);
 #endif
-    if (ctx)
-        return ctx;
-
-    ctx = PyMem_RawCalloc(1, sizeof(*ctx));
-    refcounted_perl *owner = PyMem_RawCalloc(1, sizeof(*owner));
-    if (!ctx || !owner)
-        Py_FatalError("Cannot allocate a PyPerl thread context");
-
-    ctx->perl = owner;
-    owner->my_perl = new_perl();
-    if (!owner->my_perl || set_thread_ctx(ctx))
-        Py_FatalError("Cannot initialize a PyPerl thread context");
-    return ctx;
+    return ctx ? ctx : initialize_thread_ctx(NULL);
 }
 
 static void
@@ -52,10 +55,13 @@ free_thread_ctx(void *data)
 {
     thread_ctx *ctx = data;
 #if PY_VERSION_HEX >= 0x030D0000
-    if (Py_IsFinalizing())
+    if (!Py_IsInitialized() || Py_IsFinalizing())
 #else
-    if (_Py_IsFinalizing())
+    if (!Py_IsInitialized() || _Py_IsFinalizing())
 #endif
+        return;
+
+    if (ctx->perl->host_owned)
         return;
 
     PyGILState_STATE state = PyGILState_Ensure();
@@ -75,7 +81,7 @@ free_thread_ctx(void *data)
 }
 
 void
-thrd_ctx_init()
+thrd_ctx_init(PerlInterpreter *host)
 {
 #ifdef WIN32 /* XXX free_thread_ctx() needs to be called in DllMain() */
     if ((thrd_ctx_key = TlsAlloc()) == TLS_OUT_OF_INDEXES)
@@ -86,29 +92,8 @@ thrd_ctx_init()
 	Py_FatalError("Can't create TSD key for thrd_ctx");
     }
 
-#ifdef BOOT_FROM_PERL
-    {
-	dTHX;
-	refcounted_perl* p = (refcounted_perl*)PyMem_RawMalloc(sizeof(refcounted_perl));
-	thread_ctx* ctx = (thread_ctx*)PyMem_RawMalloc(sizeof(thread_ctx));
-	if (!p || !ctx) {
-	    Py_FatalError("Can't allocate memory for thread context");
-	}
-	/* fprintf(stderr, "Allocated new thread context %p\n", ctx); */
-	memset(ctx, 0, sizeof(thread_ctx));
-
-	p->my_perl = my_perl;
-	p->refcnt = 0;
-	p->thread_done = 0;
-
-	ctx->perl = p;
-#ifdef WIN32
-	TlsSetValue(thrd_ctx_key, (void*)ctx);
-#else
-	pthread_setspecific(thrd_ctx_key, (void*)ctx);
-#endif
-    }
-#endif
+    if (host)
+        initialize_thread_ctx(host);
 
 }
 

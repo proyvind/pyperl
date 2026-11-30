@@ -2,16 +2,17 @@
 /* Copyright 2000-2001 ActiveState
  */
 
+#include <Python.h>
 #include "EXTERN.h"
 #include "perl.h"
 #include "XSUB.h"
 
-#include <Python.h>
 #include "PerlPyErr.h"
 #include "../lang_lock.h"
 #include "../lang_map.h"
 #include "../thrd_ctx.h"
 #include "../pyo.h"
+#include "../perlmodule.h"
 
 /* so we can use different typemaps for borrowed/owned obj refs */
 typedef PyObject NewPyObject;
@@ -564,18 +565,13 @@ eval(str,...)
      PyObject *globals = 0;
      PyObject *locals = 0;
    CODE:
-     fflush(stdout);
-     ENTER_PYTHON;
-     if (items > 1) {
+     if (items > 3)
+        croak("Too many arguments");
+     if (items > 1)
         globals = PerlPyObject_pyo(ST(1));
-        if (items > 2) {
-            locals = PerlPyObject_pyo(ST(2));
-            if (items > 3) {
-                ENTER_PERL;
-                croak("Too many arguments");
-            }
-        }
-     }
+     if (items > 2)
+        locals = PerlPyObject_pyo(ST(2));
+     ENTER_PYTHON;
      if (!globals) {
         PyObject *m = PyImport_AddModule("__main__");
         if (m == NULL)
@@ -867,14 +863,13 @@ raise(type, value)
     croak_on_py_exception();
 
 BOOT:
+    if (!Py_IsInitialized()) {
 #ifdef BOOT_FROM_PERL
-    Py_Initialize();
-    PyInit_perl();
-    {
-        dCTX;
-        PYTHON_UNLOCK;
-    }
+        pyperl_start_python(aTHX);
+#else
+        croak("Rebuild PyPerl with PYPERL_BOOT_FROM_PERL=1 to embed Python");
 #endif
+    }
 
 
 MODULE = Python::Object        PACKAGE = Python::Err
@@ -947,6 +942,7 @@ as_bool(self,...)
         # ... because bool overloading provide additional arguments
       CODE:
         ASSERT_LOCK_PERL;
+    PERL_UNUSED_VAR(self);
     RETVAL = 1;
       OUTPUT:
         RETVAL

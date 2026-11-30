@@ -8,6 +8,7 @@ struct {
     PerlInterpreter *my_perl;
     U32 refcnt;  /* number of SVRV objects that reference this interpreter */
     bool thread_done;
+    bool host_owned;
 } refcounted_perl;
 
 typedef
@@ -17,7 +18,7 @@ struct {
     PyThreadState* last_py_state;
 } thread_ctx;
 
-extern void thrd_ctx_init(void);
+extern void thrd_ctx_init(PerlInterpreter *host);
 extern thread_ctx* get_thread_ctx(void);
 
 #define dCTX    thread_ctx* ctx = get_thread_ctx()

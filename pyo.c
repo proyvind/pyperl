@@ -1,7 +1,7 @@
 /* Ownership of Python objects retained by Perl. */
+#include <Python.h>
 #include <EXTERN.h>
 #include <perl.h>
-#include <Python.h>
 
 #include "pyo.h"
 #include "lang_lock.h"
@@ -18,6 +18,8 @@ static int
 free_python_object(pTHX_ SV *sv, MAGIC *magic)
 {
     PyObject *object;
+    if (!Py_IsInitialized())
+        return 0;
     dCTX;
 
     memcpy(&object, magic->mg_ptr, sizeof(object));
@@ -34,6 +36,8 @@ static int
 free_python_error(pTHX_ SV *sv, MAGIC *magic)
 {
     PerlPyErr *error = (PerlPyErr *)magic->mg_ptr;
+    if (!Py_IsInitialized())
+        return 0;
     dCTX;
 
     bool has_gil = PyGILState_Check();
