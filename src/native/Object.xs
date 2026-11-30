@@ -2,17 +2,17 @@
 /* Copyright 2000-2001 ActiveState
  */
 
-#include "../pycompat.h"
+#include "pycompat.h"
 #include "EXTERN.h"
 #include "perl.h"
 #include "XSUB.h"
 
 #include "PerlPyErr.h"
-#include "../lang_lock.h"
-#include "../lang_map.h"
-#include "../thrd_ctx.h"
-#include "../pyo.h"
-#include "../perlmodule.h"
+#include "lang_lock.h"
+#include "lang_map.h"
+#include "thrd_ctx.h"
+#include "pyo.h"
+#include "perlmodule.h"
 
 /* so we can use different typemaps for borrowed/owned obj refs */
 typedef PyObject NewPyObject;

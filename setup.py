@@ -16,15 +16,33 @@ except ImportError:
 try:
     from setuptools import Extension, setup
     from setuptools.command.build_ext import build_ext
-    metadata = {"python_requires": ">=3.0"}
+    import setuptools
+    setuptools_version = int(setuptools.__version__.split(".")[0])
+    modern_metadata = setuptools_version >= 77
+    metadata = {} if modern_metadata else {
+        "python_requires": ">=3.0",
+        "entry_points": {"console_scripts": ["perlsh = perlsh:main"]},
+    }
+    if 61 <= setuptools_version < 77:
+        class LegacyDistribution(setuptools.Distribution):
+            """Use setup.py metadata with backends predating SPDX expressions."""
+            def parse_config_files(self, filenames=None, ignore_option_errors=False):
+                if filenames is None:
+                    filenames = self.find_config_files()
+                configs = [name for name in filenames if not str(name).endswith(".toml")]
+                super().parse_config_files(configs, ignore_option_errors)
+
+        metadata["distclass"] = LegacyDistribution
 except ImportError:
     from distutils.core import Extension, setup
     from distutils.command.build_ext import build_ext
     metadata = {}
+    modern_metadata = False
 
 
 ROOT = dirname(abspath(__file__))
-XS = join(ROOT, "Python-Object")
+NATIVE = join("src", "native")
+PERL_MODULES = join(ROOT, "Python-Object", "lib")
 PERL = os.environ.get("PERL", "perl")
 MULTI_PERL = os.environ.get("PYPERL_MULTI_PERL") == "1" or isfile(join(ROOT, "MULTI_PERL"))
 BOOT_FROM_PERL = os.environ.get("PYPERL_BOOT_FROM_PERL") == "1" or isfile(join(ROOT, "BOOT_FROM_PERL"))
@@ -70,13 +88,17 @@ if MULTI_PERL:
 if BOOT_FROM_PERL:
     macros.extend([("BOOT_FROM_PERL", None), ("PYPERL_EXECUTABLE", json.dumps(sys.executable))])
 
+sources = [join(NATIVE, name) for name in sources]
+
 native = Extension(
     "_pyperl.auto.Python.Object.Object", sources=sources,
-    include_dirs=[XS], define_macros=macros,
+    include_dirs=[join(ROOT, NATIVE)], define_macros=macros,
     extra_compile_args=compile_flags, extra_link_args=link_flags,
-    depends=["pycompat.h", "bridge_state.h", "lang_lock.h", "lang_map.h", "perlmodule.h",
-             "pyo.h", "svrv_object.h", "thrd_ctx.h", "try_perlapi.h",
-             "Python-Object/PerlPyErr.h", "Python-Object/Object.xs", "Python-Object/typemap"],
+    depends=[join(NATIVE, name) for name in (
+        "pycompat.h", "bridge_state.h", "lang_lock.h", "lang_map.h", "perlmodule.h",
+        "pyo.h", "svrv_object.h", "thrd_ctx.h", "try_perlapi.h", "PerlPyErr.h",
+        "Object.xs", "typemap",
+    )],
 )
 
 if BOOT_FROM_PERL and sys.platform not in ("win32", "cygwin"):
@@ -130,12 +152,12 @@ class BuildExt(build_ext):
             PERL, "-MExtUtils::ParseXS", "-e",
             "ExtUtils::ParseXS::process_file(filename => $ARGV[0], output => $ARGV[1],"
             " typemap => [$ARGV[2]], prototypes => 0)",
-            join(XS, "Object.xs"), object_c, join(XS, "typemap"),
+            join(ROOT, NATIVE, "Object.xs"), object_c, join(ROOT, NATIVE, "typemap"),
         ])
         self.extensions[0].sources = sources + [xsinit, object_c]
         destinations = [join(self.build_lib, "_pyperl")]
         if self.inplace:
-            destinations.append(join(ROOT, "_pyperl"))
+            destinations.append(join(ROOT, "src", "_pyperl"))
         extension_suffix = sysconfig.get_config_var("EXT_SUFFIX") or sysconfig.get_config_var("SO") or ".so"
         for bundle in destinations:
             for name in ("perl", "perl2"):
@@ -144,12 +166,11 @@ class BuildExt(build_ext):
                     os.unlink(stale)
             self.mkpath(join(bundle, "auto", "Python", "Object"))
             self.mkpath(join(bundle, "Python"))
-            for directory, _, filenames in os.walk(join(XS, "lib")):
-                target = join(bundle, os.path.relpath(directory, join(XS, "lib")))
+            for directory, _, filenames in os.walk(PERL_MODULES):
+                target = join(bundle, os.path.relpath(directory, PERL_MODULES))
                 self.mkpath(target)
                 for filename in filenames:
                     shutil.copy2(join(directory, filename), join(target, filename))
-            shutil.copy2(join(XS, "Object.pm"), join(bundle, "Python"))
         super().run()
         with open(stamp, "w") as stream:
             stream.write(configuration)
@@ -161,13 +182,17 @@ class BuildExt(build_ext):
         return outputs
 
 
-modules = ["perl", "_pyperl_bootstrap", "dbi", "dbi2", "perlpickle", "perlmod"]
+modules = ["perl", "_pyperl_bootstrap", "dbi", "dbi2", "perlpickle", "perlmod", "perlsh"]
 if sys.version_info >= (3, 5):
     modules.append("_pyperl_async")
 
-setup(
-    name="pyperl", version="1.0.1",
-    description="Embed a Perl interpreter in Python",
-    url="https://github.com/proyvind/pyperl", author="ActiveState",
-    py_modules=modules, ext_modules=[native], cmdclass={"build_ext": BuildExt}, **metadata
-)
+if not modern_metadata:
+    # distutils predates pyproject.toml. Preserve its source installation path.
+    with open(join(ROOT, "VERSION")) as stream:
+        version = stream.read().strip()
+    metadata.update(name="pyperl", version=version, description="Embed Perl in CPython and call Python from Perl",
+                    url="https://github.com/proyvind/pyperl", author="ActiveState",
+                    license="Artistic-1.0-Perl OR GPL-1.0-or-later")
+
+setup(package_dir={"": "src"}, packages=[], py_modules=modules, ext_modules=[native],
+      cmdclass={"build_ext": BuildExt}, **metadata)

@@ -45,7 +45,7 @@ class SubinterpreterTests(Case):
                     cc = shlex.split(os.environ.get("CC") or sysconfig.get_config_var("CC"))
                     subprocess.check_call(cc + ["-I" + sysconfig.get_python_inc(), source, library,
                                                 "-Wl,-rpath," + libdir, "-o", binary])
-                    subprocess.check_call([binary], env=dict(os.environ, PYTHONPATH=os.getcwd()))
+                    subprocess.check_call([binary], env=dict(os.environ, PYTHONPATH=os.pathsep.join(os.path.abspath(path or os.curdir) for path in sys.path)))
             return
         child = interpreters.create()
         try:

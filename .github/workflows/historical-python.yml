@@ -53,11 +53,12 @@ jobs:
           mkdir /tmp/pyperl-src
           tar xzf dist/*.tar.gz --strip-components=1 -C /tmp/pyperl-src
           cd /tmp/pyperl-src
+          export PYTHONPATH="$PWD/src:$PWD"
           for PYPERL_BOOT_FROM_PERL in 0 1; do
             for PYPERL_MULTI_PERL in 0 1; do
               export PYPERL_BOOT_FROM_PERL PYPERL_MULTI_PERL
               "$py" setup.py build_ext --inplace
               "$py" tests/run.py
-              PYTHONPATH="$PWD" PYTHONUNBUFFERED=1 prove --exec "$py" t/*.py
+              PYTHONUNBUFFERED=1 prove --exec "$py" t/*.py
             done
           done
