@@ -1,5 +1,5 @@
 """Two Python workers see shared or private Perl variables according to the build."""
-from tests.thread_helpers import start, tap
+from tests.thread_helpers import TEST_TIMEOUT, start, tap
 from threading import Event
 
 import perl
@@ -13,13 +13,13 @@ perl.eval('$main::worker_value = "main"')
 def first():
     perl.eval('$main::worker_value = "first"')
     first_write.set()
-    second_write.wait(120)
+    second_write.wait(TEST_TIMEOUT)
     assert second_write.is_set()
     return perl.eval('$main::worker_value')
 
 
 def second():
-    first_write.wait(120)
+    first_write.wait(TEST_TIMEOUT)
     assert first_write.is_set()
     previous = perl.eval('$main::worker_value')
     perl.eval('$main::worker_value = "second"')

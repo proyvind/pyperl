@@ -40,6 +40,9 @@ For local development, build the extension and run both suites:
     python tests/run.py
     PYTHONPATH="$PWD" PYTHONUNBUFFERED=1 prove --exec python t/*.py
 
+On slow emulators, PYPERL_TEST_TIMEOUT controls how many seconds the tests
+allow for worker threads and subprocesses. The default is 120.
+
 Plain calls, callbacks, Perl references, context selection, Unicode and
 the database adapters are available throughout the range. Python::await
 can drive asyncio futures from Python 3.4. Async iteration and async
