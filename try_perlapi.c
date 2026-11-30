@@ -1,5 +1,5 @@
 /* Operations that can invoke Perl magic need a Perl eval frame. */
-#include <Python.h>
+#include "pycompat.h"
 #include <EXTERN.h>
 #include <perl.h>
 #include <XSUB.h>

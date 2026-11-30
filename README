@@ -10,8 +10,9 @@ as it see fit.
 Build and test
 --------------
 
-PyPerl requires CPython 3.10 or newer, a C compiler with C11 support and
-Perl 5 with its development headers and a shared libperl.
+PyPerl supports CPython 3.0 through 3.15.2. Build against the headers
+for the interpreter that will load the extension, with a C11 compiler
+and a Perl 5 installation providing development headers and shared libperl.
 For Debian and Ubuntu, install build-essential, python3-dev, perl and
 libperl-dev. Builds bundle Python::Object for the same Perl ABI used at
 compile time. Rebuild after switching to an incompatible Perl ABI.
@@ -26,11 +27,22 @@ Install from the project directory with:
 
     python -m pip install .
 
-For local development, build the extensions in place and run both suites:
+On historical Python versions without a compatible pip and build backend,
+unpack the source distribution and run `python setup.py install`. Python's
+standard distutils can build the extension on those versions.
+
+For local development, build the extension and run both suites:
 
     python setup.py build_ext --inplace
-    python -m unittest discover -v
-    PYTHONPATH="$PWD" PYTHONUNBUFFERED=1 prove --exec "python -X faulthandler" t/*.py
+    python tests/run.py
+    PYTHONPATH="$PWD" PYTHONUNBUFFERED=1 prove --exec python t/*.py
+
+Plain calls, callbacks, Perl references, context selection, Unicode and
+the database adapters are available throughout the range. Python::await
+can drive asyncio futures from Python 3.4. Async iteration and async
+context managers require Python 3.5. On Python 3.7 and later,
+perl.byte_strings() follows contextvars propagation to new tasks.
+On earlier asyncio versions the setting is local to the active task.
 
 By default all Python threads share a single Perl interpreter. Use
 PYPERL_MULTI_PERL=1 when building to give each thread its own interpreter.

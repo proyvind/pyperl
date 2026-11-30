@@ -3,18 +3,16 @@ use warnings;
 use ExtUtils::MakeMaker;
 use File::Path qw(make_path);
 use File::Basename qw(dirname);
-use File::Spec;
 
 # Keep the traditional Perl installation entry point. Install forwarders so
 # both hosts always load the native module from the selected Python install.
 my $python = $ENV{PYTHON} || 'python3';
 open my $settings, '-|', $python, '-c',
-    'import sysconfig; print(sysconfig.get_path("platlib"))'
+    'from _pyperl_bootstrap import perl_library; print(perl_library)'
     or die "Cannot run $python: $!";
-my $site = <$settings>;
-close $settings or die "Could not locate Python's installation directory";
-chomp $site;
-my $bundle = File::Spec->catdir($site, '_pyperl');
+my $bundle = <$settings>;
+close $settings or die "Could not locate PyPerl using $python";
+chomp $bundle;
 $bundle =~ s/([\\'])/\\$1/g;
 
 my %modules;

@@ -1,5 +1,6 @@
 """Enable the standard pickle module to serialize Perl references."""
 
+import binascii
 import copyreg
 import pickle
 
@@ -7,7 +8,7 @@ import perl
 
 
 def _dumps_hex(value):
-    return pickle.dumps(value, protocol=pickle.HIGHEST_PROTOCOL).hex()
+    return binascii.hexlify(pickle.dumps(value, protocol=pickle.HIGHEST_PROTOCOL)).decode("ascii")
 
 
 def _loads_hex(text):

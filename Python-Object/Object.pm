@@ -224,7 +224,7 @@ sub funcall {
 
 # Resolve builtins in the active interpreter so the wrappers also work in
 # MULTI_PERL workers. CPython supplies their argument and iteration semantics.
-for my $name (qw(dir isinstance issubclass range slice iter next bytes bytearray memoryview bool aiter anext)) {
+for my $name (qw(dir isinstance issubclass range slice iter next bytes bytearray memoryview bool)) {
     no strict 'refs';
     *{$name} = sub {
         my $builtin = getattr(Import("builtins"), $name);
@@ -232,7 +232,7 @@ for my $name (qw(dir isinstance issubclass range slice iter next bytes bytearray
     };
 }
 
-for my $name (qw(with_context with_async_context async_for)) {
+for my $name (qw(with_context with_async_context async_for aiter anext)) {
     no strict 'refs';
     *{$name} = sub { return funcall(getattr(Import("_pyperl_bootstrap"), $name), @_) };
 }

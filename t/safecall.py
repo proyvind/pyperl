@@ -5,7 +5,8 @@ if not perl.MULTI_PERL:
         print("1..0 # SKIP requires MULTI_PERL")
         raise SystemExit
 
-print("1..3")
+from tests.thread_helpers import tap
+tap("1..3")
 
 import perl
 import re
@@ -43,7 +44,7 @@ try:
 except perl.PerlError as v:
     #print v
     if not re.match('^\'bless\' trapped by operation mask', str(v)): print("not ", end=' ')
-    print("ok 2")
+    tap("ok 2")
 
 # The following call reset the perl parser state enought to
 # avoid the 'nexttoke' bug.

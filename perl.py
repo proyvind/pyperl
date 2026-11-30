@@ -66,4 +66,9 @@ def _load_bridge():
     return module
 
 
-sys.modules[__name__] = _load_bridge()
+def _install(original):
+    # Older importers clear a replaced module's globals as soon as it dies.
+    sys.modules[original.__name__] = _load_bridge()
+
+
+_install(sys.modules[__name__])

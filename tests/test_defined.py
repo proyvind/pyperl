@@ -1,9 +1,10 @@
 #!/usr/bin/env python
 
 import unittest
+from tests.compat import Case
 import perl
 
-class TestPyPerlDefined(unittest.TestCase):
+class TestPyPerlDefined(Case):
 
     def setUp(self):
         perl.eval(

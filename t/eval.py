@@ -1,10 +1,12 @@
-print("1..2")
+from tests.thread_helpers import tap
+tap("1..2")
 import perl
 
 perl.eval("""
 
 Python::exec("
-print('ok 1')
+from tests.thread_helpers import tap
+tap('ok 1')
 n = 4
 ");
 

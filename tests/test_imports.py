@@ -1,34 +1,34 @@
 import hashlib
-from concurrent.futures import ThreadPoolExecutor
-from importlib import import_module
-from pathlib import Path
-import tempfile
+import os
 import unittest
 
 import perl
+from tests.compat import Case
+from tests.thread_helpers import start, temporary_directory
 
 
-class PerlPackageImports(unittest.TestCase):
+def import_module(name):
+    return __import__(name, fromlist=["__name__"])
+
+
+class PerlPackageImports(Case):
     def test_imported_function_uses_callers_interpreter(self):
         from perlmod.Digest.MD5 import md5_hex
 
         data = b"\x00\xff"
         expected = hashlib.md5(data).hexdigest()
         self.assertEqual(md5_hex(data), expected)
-        with ThreadPoolExecutor(1) as pool:
-            self.assertEqual(pool.submit(md5_hex, data).result(30), expected)
+        self.assertEqual(start(md5_hex, data).result(), expected)
 
     def test_namespace_exports_and_missing_dependency(self):
-        with tempfile.TemporaryDirectory() as directory:
-            namespace = Path(directory, "PyPerlImportFixture")
-            namespace.mkdir()
-            (namespace / "Example.pm").write_text(
-                "package PyPerlImportFixture::Example; our @EXPORT = qw(&answer);"
-                "sub answer { 42 } sub version { 2 } 1;"
-            )
-            (namespace / "Broken.pm").write_text(
-                "package PyPerlImportFixture::Broken; use PyPerlMissingDependency; 1;"
-            )
+        with temporary_directory() as directory:
+            namespace = os.path.join(directory, "PyPerlImportFixture")
+            os.mkdir(namespace)
+            with open(os.path.join(namespace, "Example.pm"), "w") as stream:
+                stream.write("package PyPerlImportFixture::Example; our @EXPORT = qw(&answer);"
+                             "sub answer { 42 } sub version { 2 } 1;")
+            with open(os.path.join(namespace, "Broken.pm"), "w") as stream:
+                stream.write("package PyPerlImportFixture::Broken; use PyPerlMissingDependency; 1;")
             perl.eval("sub { unshift @INC, $_[0] }")(directory)
             try:
                 with perl.byte_strings():
@@ -38,6 +38,7 @@ class PerlPackageImports(unittest.TestCase):
                 self.assertEqual(module.version(), 2)
                 with self.assertRaises(AttributeError):
                     module.absent
+                from perlmod import ModuleNotFoundError
                 with self.assertRaises(ModuleNotFoundError) as missing:
                     import_module("perlmod.PyPerlImportFixture.Missing")
                 self.assertEqual(missing.exception.name, "perlmod.PyPerlImportFixture.Missing")

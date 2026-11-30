@@ -196,7 +196,9 @@ Positional-only and keyword-only parameters retain Python's calling semantics.
 C<Python::iter>, C<Python::next>, C<Python::aiter>, C<Python::anext>,
 C<Python::range>, C<Python::slice>, C<Python::dir>, C<Python::isinstance>,
 C<Python::issubclass>, C<Python::bool>, C<Python::bytes>, C<Python::bytearray>
-and C<Python::memoryview> call the corresponding Python builtins.
+and C<Python::memoryview> expose the corresponding Python operations.
+On Python 3.5 through 3.9, C<aiter> and C<anext> use the asynchronous
+iteration protocol directly.
 
     my $it = Python::iter(Python::range(3));
     my $first = Python::next($it);
@@ -209,7 +211,9 @@ statement.
 
 Use C<Python::await($awaitable)> to run an awaitable to completion on a
 thread with no running event loop. From a callback on a running event
-loop, return the awaitable to Python and await it there.
+loop, return the awaitable to Python and await it there. Python 3.4
+supports asyncio futures and generator-based coroutines. Native coroutine
+and async context manager syntax requires Python 3.5 or later.
 
 C<Python::with_async_context($manager, $callback)> and
 C<Python::async_for($iterable, $callback)> return awaitables. The

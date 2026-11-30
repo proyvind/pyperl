@@ -1,15 +1,16 @@
 import os
-from pathlib import Path
 import subprocess
-import tempfile
+from tests.thread_helpers import temporary_directory
+import threading
 import unittest
+from tests.compat import Case, skip_if
 
 import perl
 from _pyperl_bootstrap import perl_library
 
 
-class PerlHostTests(unittest.TestCase):
-    @unittest.skipUnless(perl.BOOT_FROM_PERL, "requires an embedding build")
+class PerlHostTests(Case):
+    @skip_if(not perl.BOOT_FROM_PERL, "requires an embedding build")
     def test_perl_hosts_python(self):
         source = r"""
 use strict;
@@ -23,26 +24,37 @@ eval { Python::eval("1", "invalid globals") };
 die "invalid globals accepted" unless $@;
 Python::exec(q{
 import atexit
-from concurrent.futures import ThreadPoolExecutor
+import threading
 import math
 import perl
 
 assert perl.eval("$main::value") == 21
 assert perl.call("main::twice", 21) == 42
-with ThreadPoolExecutor(1) as pool:
-    assert pool.submit(perl.eval, "6 * 7").result(30) == 42
+out = []
+worker = threading.Thread(target=lambda: out.append(perl.eval("6 * 7")))
+worker.start()
+worker.join(120)
+assert out == [42]
 atexit.register(lambda: print("shutdown", perl.call("main::twice", 3)))
 print("python", math.factorial(4))
 });
 die "wrong result" unless Python::eval("40 + 2") == 42;
 """
-        with tempfile.TemporaryDirectory() as directory:
-            env = {**os.environ, "PERL_DESTRUCT_LEVEL": "2"}
+        with temporary_directory() as directory:
+            env = dict(os.environ, PERL_DESTRUCT_LEVEL="2")
             env.pop("PYTHONPATH", None)
-            result = subprocess.run(
+            process = subprocess.Popen(
                 [os.environ.get("PERL", "perl"), "-I" + perl_library, "-e", source],
-                cwd=Path(directory), env=env, capture_output=True, text=True, timeout=120,
+                cwd=directory, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                universal_newlines=True,
             )
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertNotIn("Exception ignored", result.stderr, result.stderr)
-        self.assertEqual(result.stdout.splitlines(), ["python 24", "shutdown 6"])
+            timer = threading.Timer(120, process.kill)
+            timer.start()
+            try:
+                stdout, stderr = process.communicate()
+            finally:
+                timer.cancel()
+                timer.join()
+        self.assertEqual(process.returncode, 0, stderr)
+        self.assertNotIn("Exception ignored", stderr, stderr)
+        self.assertEqual(stdout.splitlines(), ["python 24", "shutdown 6"])

@@ -1,5 +1,5 @@
 /* Perl magic owns Python references in the interpreter that created them. */
-#include <Python.h>
+#include "pycompat.h"
 #include <EXTERN.h>
 #include <perl.h>
 #include <XSUB.h>

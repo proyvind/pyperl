@@ -55,9 +55,14 @@ if x != 4: print("not", end=' ')
 print("ok 5")
 
 try:
+   p_obj.foo(0)
+except ZeroDivisionError as native_error:
+   message = str(native_error)
+
+try:
    obj.callback(p_obj, "foo", 0)
 except ZeroDivisionError as v:
-   if str(v) != "division by zero": print("not", end=' ')
+   if str(v) != message: print("not", end=' ')
    print("ok 6")
 
 
