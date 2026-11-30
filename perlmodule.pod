@@ -34,15 +34,25 @@ The following functions are made available by the C<perl> module:
 
 =over
 
-=item perl.eval( CODE )
+=item perl.eval( CODE, *, __wantarray__=False )
 
-The C<perl.eval> function takes a string of perl code as argument and
-will let perl compile and execute the code.  The code is evaluated in
-scalar context and returns the value of the last statement executed.
+Compile and execute Unicode Perl source in the active interpreter. Scalar
+context is the default. True requests list context and returns a tuple.
+None requests void context. Exceptions raised by Perl become
+C<perl.PerlError> instances.
 
-Any exception raised by perl will be turned into C<perl.PerlError>
-exception for Python.  The content of C<$@> is avalable as the value
-of the python exception.
+=item perl.eval_tuple( CODE )
+
+Evaluate code in list context. An empty list becomes C<()> and a list
+containing one C<undef> becomes C<(None,)>.
+
+=item perl.byte_strings()
+
+Within C<with perl.byte_strings():>, Perl strings without the UTF-8 flag
+become Python bytes, including ASCII and embedded zero bytes. UTF-8
+flagged strings remain text. The default decodes valid UTF-8 and returns
+bytes for other octets. The setting is local to the Python context and
+can be nested. Perl may use an unflagged key when storing ASCII hash keys.
 
 =item perl.require( MODULE )
 
@@ -320,6 +330,11 @@ exception is raised if non-string keys are used.
 =item hash.has_key(key)
 
 Check if the hash has the key.  Same as perl's exists $hash{$key}.
+
+=item iter(hash)
+
+Iterate over a snapshot of the hash keys. Array iteration follows the live
+array in index order.
 
 =item hash.keys()
 

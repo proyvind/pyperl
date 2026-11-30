@@ -43,6 +43,11 @@ pyo2sv(PyObject *o)
     else if (PyBytes_Check(o)) {
         return newSVpvn(PyBytes_AS_STRING(o), PyBytes_GET_SIZE(o));
     }
+#ifdef SvIsBOOL
+    else if (PyBool_Check(o)) {
+        return newSVsv(boolSV(o == Py_True));
+    }
+#endif
     else if (PyLong_Check(o)) {
         int overflow;
         long long number = PyLong_AsLongLongAndOverflow(o, &overflow);
@@ -73,11 +78,40 @@ pyo2sv(PyObject *o)
 }
 
 
+static PyObject *binary_strings;
+
+int
+initialize_string_mode(PyObject *module)
+{
+    PyObject *helpers = PyImport_ImportModule("_pyperl_bootstrap");
+    if (!helpers)
+        return -1;
+    binary_strings = PyObject_GetAttrString(helpers, "_binary_strings");
+    PyObject *context = PyObject_GetAttrString(helpers, "byte_strings");
+    Py_DECREF(helpers);
+    if (!context || !binary_strings) {
+        Py_XDECREF(context);
+        return -1;
+    }
+    int result = PyModule_AddObjectRef(module, "byte_strings", context);
+    Py_DECREF(context);
+    return result;
+}
+
 static PyObject *
 scalar_string(SV *value)
 {
     STRLEN length;
     const char *text = SvPV(value, length);
+    if (!SvUTF8(value)) {
+        PyObject *mode;
+        if (PyContextVar_Get(binary_strings, Py_False, &mode) < 0)
+            return NULL;
+        bool binary = mode == Py_True;
+        Py_DECREF(mode);
+        if (binary)
+            return PyBytes_FromStringAndSize(text, length);
+    }
     PyObject *result = PyUnicode_DecodeUTF8(text, length, "strict");
 
     if (!result && !SvUTF8(value) && PyErr_ExceptionMatches(PyExc_UnicodeDecodeError)) {
@@ -94,6 +128,10 @@ sv2pyo(SV *sv)
     dCTXP;
 
     ASSERT_LOCK_BOTH;
+#ifdef SvIsBOOL
+    if (SvIsBOOL(sv))
+        return PyBool_FromLong(SvTRUE(sv));
+#endif
     if (SvPOK(sv))
         return scalar_string(sv);
     if (SvNOK(sv))

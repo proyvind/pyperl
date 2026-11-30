@@ -4,3 +4,4 @@
 extern PyObject* sv2pyo(SV* sv);
 extern SV* pyo2sv(PyObject *o);
 
+int initialize_string_mode(PyObject *module);

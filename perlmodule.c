@@ -147,6 +147,55 @@ propagate_errsv()
 }
 
 
+/* Consume the complete Perl stack frame, including on conversion errors. */
+static PyObject *
+consume_result(pTHX_ I32 returned, I32 context)
+{
+    PyObject *result = NULL;
+    dSP;
+    if (SvROK(ERRSV) || SvTRUE(ERRSV)) {
+        SP -= returned;
+        PUTBACK;
+        propagate_errsv();
+    }
+    else if (context == G_ARRAY || returned > 1) {
+        result = PyTuple_New(returned);
+        for (I32 i = returned; i > 0; i--) {
+            SV *value = POPs;
+            if (result) {
+                PyObject *item = sv2pyo(value);
+                if (item)
+                    PyTuple_SET_ITEM(result, i - 1, item);
+                else {
+                    SP -= i - 1;
+                    PUTBACK;
+                    Py_CLEAR(result);
+                    break;
+                }
+            }
+        }
+        PUTBACK;
+    }
+    else if (returned == 1) {
+        SV *value = POPs;
+        PUTBACK;
+        result = sv2pyo(value);
+    }
+    else
+        result = Py_NewRef(Py_None);
+
+    return result;
+}
+
+static I32
+call_context(PyObject *value)
+{
+    if (value == Py_None)
+        return G_VOID;
+    int truth = PyObject_IsTrue(value);
+    return truth < 0 ? -1 : truth ? G_ARRAY : G_SCALAR;
+}
+
 PyObject *
 call_perl(const char *method, SV *object, I32 context,
           PyObject *args, PyObject *kwargs)
@@ -164,10 +213,9 @@ call_perl(const char *method, SV *object, I32 context,
     if (kwargs) {
         PyObject *context_arg = PyDict_GetItemString(kwargs, "__wantarray__");
         if (context_arg) {
-            int truth = context_arg == Py_None ? 0 : PyObject_IsTrue(context_arg);
-            if (truth < 0)
+            context = call_context(context_arg);
+            if (context < 0)
                 return NULL;
-            context = context_arg == Py_None ? G_VOID : truth ? G_ARRAY : G_SCALAR;
         }
         Py_ssize_t position = 0;
         PyObject *key, *value;
@@ -243,38 +291,8 @@ call_perl(const char *method, SV *object, I32 context,
 
     returned = method ? call_method(method, context | G_EVAL)
                       : call_sv(function, context | G_EVAL);
-    SPAGAIN;
     PYTHON_LOCK;
-    if (SvROK(ERRSV) || SvTRUE(ERRSV)) {
-        SP -= returned;
-        PUTBACK;
-        propagate_errsv();
-    }
-    else if (context == G_ARRAY || returned > 1) {
-        result = PyTuple_New(returned);
-        for (I32 i = returned; i > 0; i--) {
-            SV *value = POPs;
-            if (result) {
-                PyObject *item = sv2pyo(value);
-                if (item)
-                    PyTuple_SET_ITEM(result, i - 1, item);
-                else {
-                    SP -= i - 1;
-                    PUTBACK;
-                    Py_CLEAR(result);
-                    break;
-                }
-            }
-        }
-        PUTBACK;
-    }
-    else if (returned == 1) {
-        SV *value = POPs;
-        PUTBACK;
-        result = sv2pyo(value);
-    }
-    else
-        result = Py_NewRef(Py_None);
+    result = consume_result(aTHX_ returned, context);
 
     PYTHON_UNLOCK;
     FREETMPS;
@@ -436,52 +454,50 @@ callm_tuple(PyObject *self, PyObject *args, PyObject *keywds)
 
 
 static PyObject *
-eval(PyObject *self, PyObject *args)
+eval_source(PyObject *source, I32 context)
 {
-    char* code;
-    SV* res_sv;
-    PyObject* res_pyo;
-    int errsv;
+    Py_ssize_t length;
+    const char *code = PyUnicode_AsUTF8AndSize(source, &length);
+    PyObject *result;
     dCTXP;
-
-    ASSERT_LOCK_PYTHON;
-  
-    if (!PyArg_ParseTuple(args, "s:perl.eval", &code))
-    return NULL;
-
+    if (!code)
+        return NULL;
     ENTER_PERL;
     SET_CUR_PERL;
     PERL_PIN;
-
     ENTER;
     SAVETMPS;
     save_scalar(PL_errgv);
     RESTORE_UNSAFE_ENV;
-
-    fflush(stdout);
-    res_sv = eval_pv(code, FALSE);
-    errsv = SvROK(ERRSV) || SvTRUE(ERRSV);
-  
+    SV *text = sv_2mortal(newSVpvn_utf8(code, length, 1));
+    I32 returned = eval_sv(text, context);
     PYTHON_LOCK;
-
-    if (errsv) {
-    propagate_errsv();
-    res_pyo = NULL;
-    }
-    else {
-    res_pyo = sv2pyo(res_sv);
-    }
-
+    result = consume_result(aTHX_ returned, context);
     PYTHON_UNLOCK;
-
     FREETMPS;
     LEAVE;
     PERL_UNPIN;
-
     ENTER_PYTHON;
-    return res_pyo;
+    return result;
 }
 
+static PyObject *
+eval(PyObject *self, PyObject *args, PyObject *kwargs)
+{
+    static char *names[] = {"code", "__wantarray__", NULL};
+    PyObject *source, *wantarray = Py_False;
+    if (!PyArg_ParseTupleAndKeywords(args, kwargs, "U|$O:eval", names,
+                                     &source, &wantarray))
+        return NULL;
+    I32 context = call_context(wantarray);
+    return context < 0 ? NULL : eval_source(source, context);
+}
+
+static PyObject *
+eval_tuple(PyObject *self, PyObject *source)
+{
+    return eval_source(source, G_ARRAY);
+}
 
 static PyObject *
 require(PyObject *self, PyObject *args)
@@ -705,7 +721,8 @@ static PyMethodDef PerlMethods[] = {
 #ifdef MULTI_PERL
     { "safecall",    (PyCFunction)(void (*)(void))safecall,    METH_VARARGS|METH_KEYWORDS},
 #endif
-    { "eval",        eval,        METH_VARARGS},
+    { "eval",        (PyCFunction)(void (*)(void))eval, METH_VARARGS | METH_KEYWORDS},
+    { "eval_tuple",  eval_tuple,  METH_O},
     { "require",     require,     METH_VARARGS},
     { "defined",     defined,     METH_VARARGS},
     { "get_ref",     (PyCFunction)(void (*)(void))get_ref,     METH_VARARGS|METH_KEYWORDS},
@@ -760,7 +777,8 @@ PyInit_perl(void)
     const int embeds_python = 0;
 #endif
     PerlError = PyErr_NewException("perl.PerlError", NULL, NULL);
-    if (!PerlError || PyModule_AddObjectRef(m, "PerlError", PerlError) < 0 ||
+    if (!PerlError || initialize_string_mode(m) < 0 ||
+        PyModule_AddObjectRef(m, "PerlError", PerlError) < 0 ||
         PyModule_AddIntConstant(m, "BOOT_FROM_PERL", embeds_python) < 0 ||
 #ifdef MULTI_PERL
         PyModule_AddIntConstant(m, "MULTI_PERL", 1) < 0

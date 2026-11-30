@@ -182,6 +182,30 @@ namespace.  E.g.:
 =back
 
 
+=head2 Modern Python protocols
+
+C<Python::funcall>, the callable-reference overload and method calls accept
+a trailing C<Python::KW(name =E<gt> value)> for Python keyword arguments.
+Positional-only and keyword-only parameters retain Python's calling semantics.
+
+C<Python::iter>, C<Python::next>, C<Python::aiter>, C<Python::anext>,
+C<Python::range>, C<Python::slice>, C<Python::dir>, C<Python::isinstance>,
+C<Python::issubclass>, C<Python::bool>, C<Python::bytes>, C<Python::bytearray>
+and C<Python::memoryview> call the corresponding Python builtins.
+
+    my $it = Python::iter(Python::range(3));
+    my $first = Python::next($it);
+    my $part = Python::getitem($list, Python::slice(1, 4));
+
+Use C<Python::with_context($manager, sub { ... })> to run a Perl callback
+inside a Python context manager. Its argument is the value returned by
+C<__enter__>. Exceptions pass through C<__exit__> as in a Python with
+statement.
+
+Use C<Python::await($awaitable)> to run an awaitable to completion on a
+thread with no running event loop. From a callback on a running event
+loop, return the awaitable to Python and await it there.
+
 =head2 Python API functions
 
 The following functions that map the Python internal C API are made
