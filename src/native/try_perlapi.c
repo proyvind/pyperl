@@ -28,6 +28,33 @@ typedef struct {
     SV *item;
 } Request;
 
+/* The current Perl temporary scope owns the snapshot. In the plain path,
+   leave get-magic for a retry inside the protected Perl frame. */
+AV *
+pyperl_hash_snapshot(pTHX_ HV *hash, HashProjection projection, bool allow_magic)
+{
+    if (!allow_magic && SvMAGICAL((SV *)hash))
+        return NULL;
+    AV *entries = (AV *)sv_2mortal((SV *)newAV());
+    HE *entry;
+    hv_iterinit(hash);
+    while ((entry = hv_iternext(hash))) {
+        if (projection != HASH_VALUES) {
+            SV *key = hv_iterkeysv(entry);
+            if (!allow_magic && SvGMAGICAL(key))
+                return NULL;
+            av_push(entries, newSVsv(key));
+        }
+        if (projection != HASH_KEYS) {
+            SV *value = hv_iterval(hash, entry);
+            if (!allow_magic && value && SvGMAGICAL(value))
+                return NULL;
+            av_push(entries, value ? newSVsv(value) : newSV(0));
+        }
+    }
+    return entries;
+}
+
 XS_INTERNAL(run_request)
 {
     Request *request = CvXSUBANY(cv).any_ptr;
@@ -95,20 +122,10 @@ XS_INTERNAL(run_request)
         while (hv_iternext((HV *)target))
             request->length++;
         break;
-    case HASH_ENTRIES: {
-        AV *entries = (AV *)sv_2mortal((SV *)newAV());
-        hv_iterinit((HV *)target);
-        while ((entry = hv_iternext((HV *)target))) {
-            if (request->projection != HASH_VALUES)
-                av_push(entries, newSVsv(hv_iterkeysv(entry)));
-            if (request->projection != HASH_KEYS) {
-                SV *value = hv_iterval((HV *)target, entry);
-                av_push(entries, value ? newSVsv(value) : newSV(0));
-            }
-        }
-        request->item = SvREFCNT_inc((SV *)entries);
+    case HASH_ENTRIES:
+        request->item = SvREFCNT_inc((SV *)pyperl_hash_snapshot(aTHX_ (HV *)target,
+                                                                request->projection, true));
         break;
-    }
     case SCALAR_FETCH:
         item = target;
         break;

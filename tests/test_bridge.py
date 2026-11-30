@@ -167,6 +167,40 @@ class TestBridge(unittest.TestCase):
         for task in tasks:
             task.result()
 
+    def test_array_mutation_boundaries(self):
+        array = perl.array([])
+        self.assertIsNone(array.reverse())
+        self.assertIsNone(array.sort(key=int, reverse=True))
+        self.assertEqual(list(array), [])
+        array.insert(100, 2)
+        array.insert(-100, 1)
+        array.insert(100, 4)
+        array.insert(-1, 3)
+        self.assertEqual(list(array), [1, 2, 3, 4])
+        for index in (-100, 100):
+            with self.assertRaises(IndexError):
+                array.pop(index)
+        self.assertEqual(list(array), [1, 2, 3, 4])
+
+    def test_array_search_preserves_fetch_errors(self):
+        def fail():
+            raise IndexError("from tied FETCH")
+
+        array = perl.eval(r"""
+            package PyPerlSearch;
+            sub TIEARRAY { bless [$_[1]], $_[0] }
+            sub FETCHSIZE { 2 }
+            sub FETCH { $_[1] == 0 ? 42 : Python::funcall($_[0][0]) }
+            package main;
+            sub { tie my @a, 'PyPerlSearch', $_[0]; return \@a }
+        """)(fail)
+        self.assertIn(42, array)
+        for search in (lambda: 99 in array, lambda: array.index(99),
+                       lambda: array.count(42), lambda: array.remove(99)):
+            with self.assertRaisesRegex(IndexError, "from tied FETCH"):
+                search()
+        self.assertEqual(array[0], 42)
+
     def test_extended_slices_and_sort(self):
         array = perl.array([5, 1, 3, 2, 4])
         self.assertEqual(list(array[::-2]), [4, 3, 5])

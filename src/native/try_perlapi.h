@@ -7,6 +7,7 @@ int try_array_store(AV *av, SSize_t index, SV *value);
 int try_array_splice(AV *av, SSize_t start, SSize_t removed, AV *replacement);
 typedef enum { HASH_KEYS, HASH_VALUES, HASH_ITEMS } HashProjection;
 
+AV *pyperl_hash_snapshot(pTHX_ HV *hv, HashProjection projection, bool allow_magic);
 int try_hash_entries(HV *hv, HashProjection projection, AV **items);
 SSize_t try_hash_len(HV *hv);
 int try_hash_fetch(HV *hv, SV *key, SV **item);

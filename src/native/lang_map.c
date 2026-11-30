@@ -14,6 +14,7 @@
 #include "thrd_ctx.h"
 #include "svrv_object.h"
 #include "pyo.h"
+#include "try_perlapi.h"
 
 /* when the pyo2sv or sv2py functions are called, both the perl and the python
  * lock need to be held.  These functions must guaranty that they will not
@@ -154,4 +155,33 @@ sv2pyo(SV *sv)
     if (!SvOK(sv))
         return Py_NewRef(Py_None);
     return scalar_string(sv);
+}
+
+/* Both runtimes are held on entry and return. Plain scalars can be read in
+   place. A tied fetch may call Perl, and a reference must survive conversion. */
+PyObject *
+pyperl_array_value(AV *array, SSize_t index)
+{
+    dCTXP;
+    if (!SvMAGICAL((SV *)array)) {
+        SV **slot = av_fetch(array, index, 0);
+        if (!slot)
+            return Py_NewRef(Py_None);
+        if (!SvGMAGICAL(*slot) && !SvROK(*slot))
+            return sv2pyo(*slot);
+    }
+
+    SV *value = NULL;
+    PYTHON_UNLOCK;
+    int status = try_array_fetch(array, index, &value);
+    PYTHON_LOCK;
+    if (status < 0)
+        return NULL;
+    if (!value)
+        return Py_NewRef(Py_None);
+    PyObject *item = sv2pyo(value);
+    PYTHON_UNLOCK;
+    SvREFCNT_dec(value);
+    PYTHON_LOCK;
+    return item;
 }
