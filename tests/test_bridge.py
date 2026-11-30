@@ -166,6 +166,23 @@ class TestBridge(unittest.TestCase):
             results = list(executor.map(compute, range(4)))
         self.assertEqual(results, [[i + 3] * 50 for i in range(4)])
 
+    def test_python_object_retained_by_a_perl_worker(self):
+        class Payload:
+            pass
+
+        def retain():
+            value = Payload()
+            ref = weakref.ref(value)
+            perl.eval("sub { $main::worker_payload = $_[0]; return }")(value)
+            return ref
+
+        with ThreadPoolExecutor(1) as pool:
+            ref = pool.submit(retain).result()
+        if not perl.MULTI_PERL:
+            self.assertIsNotNone(ref())
+            perl.eval("undef $main::worker_payload")
+        self.assertIsNone(ref())
+
 
 if __name__ == "__main__":
     unittest.main()

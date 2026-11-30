@@ -27,9 +27,9 @@ compile_flags = shlex.split(
 link_flags = shlex.split(
     subprocess.check_output([PERL, "-MExtUtils::Embed", "-e", "ldopts"], text=True)
 )
-libperl, libpaths, dlext, archlib, ithreads = subprocess.check_output(
+libperl, libpaths, dlext, archlib, ithreads, perl_cc, perl_version, perl_arch = subprocess.check_output(
     [PERL, "-MConfig", "-e", r'print join "\n", map { $Config{$_} // "undef" } '
-     'qw(libperl libpth dlext archlib useithreads)'],
+     'qw(libperl libpth dlext archlib useithreads cc version archname)'],
     text=True,
 ).splitlines()
 
@@ -37,7 +37,9 @@ if MULTI_PERL and ithreads != "define":
     raise RuntimeError("MULTI_PERL requires Perl built with ithreads")
 
 # Some distributions ship only a versioned shared library.
-if sys.platform == "cygwin":
+if sys.platform == "win32":
+    link_flags = [str(Path(archlib, "CORE", libperl))]
+elif sys.platform == "cygwin":
     # The import library already records Perl's transitive DLL dependencies.
     link_flags = [f"-L{archlib}/CORE", "-lperl"]
 elif "-lperl" in link_flags:
@@ -85,6 +87,11 @@ if BOOT_FROM_PERL and sys.platform not in {"win32", "cygwin"}:
 
 
 class BuildExt(build_ext):
+    def finalize_options(self):
+        super().finalize_options()
+        if sys.platform == "win32" and self.compiler is None and "gcc" in perl_cc:
+            self.compiler = "mingw32"
+
     def get_ext_filename(self, fullname):
         return os.path.join(*fullname.split(".")) + "." + dlext
 
@@ -97,13 +104,18 @@ class BuildExt(build_ext):
             mode += "-embed-python"
         temporary = Path(self.build_temp)
         stamp = temporary / "pyperl-mode"
-        if not stamp.is_file() or stamp.read_text() != mode:
+        configuration = json.dumps({
+            "mode": mode, "perl": [perl_version, perl_arch, archlib, libperl, dlext, perl_cc],
+            "compile": compile_flags, "link": link_flags,
+            "host_python": sys.executable if BOOT_FROM_PERL else None,
+        }, sort_keys=True)
+        if not stamp.is_file() or stamp.read_text() != configuration:
             self.force = True
         self.build_temp = str(temporary / mode)
         work = Path(self.build_temp).resolve()
         work.mkdir(parents=True, exist_ok=True)
         xsinit = work / "perlxsi.c"
-        if not xsinit.exists():
+        if self.force or not xsinit.exists():
             subprocess.run([PERL, "-MExtUtils::Embed", "-e", "xsinit",
                             "--", "-o", str(xsinit)], check=True)
         object_c = work / "Object.c"
@@ -126,7 +138,7 @@ class BuildExt(build_ext):
             shutil.copytree(XS / "lib", bundle, dirs_exist_ok=True)
             shutil.copy2(XS / "Object.pm", bundle / "Python")
         super().run()
-        stamp.write_text(mode)
+        stamp.write_text(configuration)
 
     def get_outputs(self):
         bundled = (Path(self.build_lib) / "_pyperl").rglob("*.pm")

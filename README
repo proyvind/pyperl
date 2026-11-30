@@ -16,6 +16,12 @@ For Debian and Ubuntu, install build-essential, python3-dev, perl and
 libperl-dev. Builds bundle Python::Object for the same Perl ABI used at
 compile time. Rebuild after switching to an incompatible Perl ABI.
 
+On native 64-bit Windows, use 64-bit CPython and Strawberry Perl with
+its matching GCC on PATH. For a standard installation, add both
+C:\Strawberry\perl\bin and C:\Strawberry\c\bin. To select another
+installation, set PERL to its perl.exe and put its compiler on PATH.
+For Cygwin, use Cygwin's own Python, Perl and GCC together.
+
 Install from the project directory with:
 
     python -m pip install .
@@ -32,6 +38,11 @@ The legacy MULTI_PERL marker file is also recognized. This mode requires
 Perl built with ithreads. Perl references belong to their originating
 interpreter and operations on them from another interpreter raise
 ValueError. Run the test commands again after switching modes.
+
+On free-threaded CPython builds, importing the bridge enables CPython's
+compatibility GIL. Running the bridge with the GIL forced off is
+unsupported. CPython subinterpreters and Perl-created ithreads also need
+separate handling from Python threads in MULTI_PERL mode.
 
 To start Python from Perl, build against a shared CPython library:
 
