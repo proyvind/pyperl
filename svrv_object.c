@@ -1055,6 +1055,28 @@ pysvrv_bool(PySVRV *self)
 
 
 static PyObject *
+pysvrv_iter(PyObject *object)
+{
+    PySVRV *self = (PySVRV *)object;
+    dCTXP;
+    CHECK_OWNED_PY;
+    SET_CUR_PERL;
+    SV *value = SvRV(self->rv);
+    if (SvTYPE(value) == SVt_PVAV)
+        return PySeqIter_New(object);
+    if (SvTYPE(value) == SVt_PVHV) {
+        PyObject *keys = do_hash_kv((HV *)value, true, false);
+        if (!keys)
+            return NULL;
+        PyObject *iter = PyObject_GetIter(keys);
+        Py_DECREF(keys);
+        return iter;
+    }
+    PyErr_SetString(PyExc_TypeError, "Perl reference is not iterable");
+    return NULL;
+}
+
+static PyObject *
 pysvrv_item(PySVRV *self, Py_ssize_t index)
 {
     SV* sv;
@@ -1398,6 +1420,7 @@ PyTypeObject SVRVtype = {
     .tp_as_sequence = &pysvrv_as_sequence,
     .tp_as_mapping = &pysvrv_as_mapping,
     .tp_call = (ternaryfunc)pysvrv_call,
+    .tp_iter = pysvrv_iter,
     .tp_getattro = (getattrofunc)pysvrv_getattro,
     .tp_setattro = (setattrofunc)pysvrv_setattro,
 };

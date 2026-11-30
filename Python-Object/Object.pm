@@ -15,9 +15,7 @@ use overload '""'   => \&Python::PyObject_Str,
              '@{}'  => sub { my @a; tie @a, "Python::Object", @_; \@a },
              '%{}'  => sub { my %h; tie %h, "Python::Object::Hash", @_; \%h },
              '&{}'  => sub { my $self = shift;
-                             return sub {
-				 Python::PyObject_CallObject($self, @_);
-			     }
+                             return sub { Python::funcall($self, @_) }
                            };
 
 $VERSION = '1.00';
@@ -139,20 +137,7 @@ sub AUTOLOAD {
     }
     my $attr = Python::getattr($self, $method);
     if (@_ > 1 || Python::PyCallable_Check($attr)) {
-	my $kw;
-	# I could not really decide on what way to support
-	# keyword arguments to python methods, so I ended up
-	# with two ways for now.
-	if (@_ && UNIVERSAL::isa($_[-1], "Python::Keywords")) {
-	    $kw = pop(@_);
-	}
-	else {
-	    while (@_ >= 2 && ref(\$_[-2]) eq "GLOB") {
-		my($key, $val) = splice(@_, -2);
-		$kw->{substr($key, rindex($key, "::")+2)} = $val;
-	    }
-	}
-	$attr = Python::apply($attr, \@_, $kw);
+        $attr = Python::funcall($attr, @_);
     }
     elsif (@_ == 1) {
 	Python::setattr($self, $method, @_);
@@ -192,9 +177,35 @@ sub _pyperl_array_splice {
 *hash  = \&PyObject_Hash;
 *len   = \&PyObject_Length;
 
-*funcall = \&PyObject_CallObject;  # a bit Lisp influence here :-)
+sub funcall {
+    my $callable = shift;
+    my $keywords;
+    if (@_ && UNIVERSAL::isa($_[-1], "Python::Keywords")) {
+        $keywords = pop;
+    } else {
+        while (@_ >= 2 && ref(\$_[-2]) eq "GLOB") {
+            my ($name, $value) = splice(@_, -2);
+            $keywords->{substr($name, rindex($name, "::") + 2)} = $value;
+        }
+    }
+    return PyEval_CallObjectWithKeywords($callable, \@_, $keywords) if $keywords;
+    return PyObject_CallObject($callable, @_);
+}
 *apply   = \&PyEval_CallObjectWithKeywords;
 *Import  = \&PyImport_ImportModule;
+
+# Resolve builtins in the active interpreter so the wrappers also work in
+# MULTI_PERL workers. CPython supplies their argument and iteration semantics.
+for my $name (qw(dir isinstance issubclass range slice iter next bytes bytearray memoryview bool aiter anext)) {
+    no strict 'refs';
+    *{$name} = sub {
+        my $builtin = getattr(Import("builtins"), $name);
+        return funcall($builtin, @_);
+    };
+}
+
+sub with_context { return funcall(getattr(Import("_pyperl_bootstrap"), "with_context"), @_) }
+sub await { return funcall(getattr(Import("_pyperl_bootstrap"), "run_awaitable"), @_) }
 
 sub KW {
     bless Python::dict(@_), "Python::Keywords";
@@ -209,7 +220,8 @@ our @EXPORT_OK = qw(hasattr getattr setattr delattr
                     exec eval
                     funcall apply
                     Import
-                    KW
+                    dir isinstance issubclass range slice iter next bytes bytearray memoryview bool aiter anext
+                    KW with_context await
                    );
 
 package Python::Keywords;
@@ -276,6 +288,12 @@ sub NEXTKEY {
 
 
 package Python::Err;
+
+sub matches {
+    my ($error, $type) = @_;
+    $type = Python::getattr(Python::Import("builtins"), $type) unless ref($type);
+    return Python::issubclass($error->type, $type);
+}
 
 use overload '""'   => \&as_string,
              'bool' => \&as_bool;

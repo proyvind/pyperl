@@ -59,6 +59,28 @@ croak_on_py_exception()
     }
 }
 
+/* Enter with Perl and return with Python. Keep Perl's numeric indexing of
+   lists while passing slice and __index__ objects through to CPython. */
+static PyObject *
+item_key(pTHX_ PyObject *owner, SV *key)
+{
+    dCTX;
+    ENTER_PYTHON;
+    if (PyList_Check(owner) || PyTuple_Check(owner)) {
+        ENTER_PERL;
+        if (!SvROK(key)) {
+            IV index = SvIV(key);
+            ENTER_PYTHON;
+            return PyLong_FromLongLong(index);
+        }
+        ENTER_PYTHON;
+    }
+    PERL_LOCK;
+    PyObject *converted = sv2pyo(key);
+    PERL_UNLOCK;
+    return converted;
+}
+
 
 MODULE = Python::Object        PACKAGE = Python
 
@@ -187,31 +209,26 @@ dict(...)
      dCTX;
      int i;
    CODE:
-     ASSERT_LOCK_PERL;
+     if (items % 2 && PL_dowarn)
+         warn("Odd number of elements in dict initializer");
      ENTER_PYTHON;
      RETVAL = PyDict_New();
      if (!RETVAL)
          croak_on_py_exception();
-     PERL_LOCK;
      for (i = 0; i < items; i += 2) {
-        PyObject *key = sv2pyo(ST(i));
-        PyObject *val;
-        if (i < (items-1))
-        val = sv2pyo(ST(i+1));
-    else {
-        if (PL_dowarn)
-        warn("Odd number of elements in dict initializer");
-            Py_INCREF(Py_None);
-        val = Py_None;
-        }
-    if (PyDict_SetItem(RETVAL, key, val) == -1) {
-            Py_DECREF(RETVAL);
-            PERL_UNLOCK;
-            croak_on_py_exception();
-        }
+         PERL_LOCK;
+         PyObject *key = sv2pyo(ST(i));
+         PyObject *value = key ? (i + 1 < items ? sv2pyo(ST(i + 1)) : Py_NewRef(Py_None)) : NULL;
+         PERL_UNLOCK;
+         int status = value ? PyDict_SetItem(RETVAL, key, value) : -1;
+         Py_XDECREF(key);
+         Py_XDECREF(value);
+         if (status < 0) {
+             Py_DECREF(RETVAL);
+             croak_on_py_exception();
+         }
      }
-     PYTHON_UNLOCK;
-     ASSERT_LOCK_PERL;
+     ENTER_PERL;
    OUTPUT:
      RETVAL
 
@@ -302,8 +319,15 @@ PyObject_HasAttr(o, attrname)
      PERL_LOCK;
      py_attrname = sv2pyo(attrname);
      PERL_UNLOCK;
-     RETVAL = PyObject_HasAttr(o, py_attrname);
-     Py_DECREF(py_attrname);
+     PyObject *attribute = py_attrname ? PyObject_GetAttr(o, py_attrname) : NULL;
+     Py_XDECREF(py_attrname);
+     RETVAL = attribute != NULL;
+     Py_XDECREF(attribute);
+     if (!RETVAL) {
+         if (!PyErr_ExceptionMatches(PyExc_AttributeError))
+             croak_on_py_exception();
+         PyErr_Clear();
+     }
      ENTER_PERL;
    OUTPUT:
      RETVAL
@@ -316,22 +340,9 @@ PyObject_GetItem(o, key)
      dCTX;
      PyObject *py_key;
    CODE:
-     ASSERT_LOCK_PERL;
-     ENTER_PYTHON;
-     if (PyList_Check(o) || PyTuple_Check(o)) {
-        int index;
-        ENTER_PERL;
-        index = SvIV(key);
-        ENTER_PYTHON;
-        RETVAL = PySequence_GetItem(o, index);
-     }
-     else {
-      PERL_LOCK;
-          py_key = sv2pyo(key);
-          PERL_UNLOCK;
-          RETVAL = PyObject_GetItem(o, py_key);
-          Py_DECREF(py_key);
-     }
+     py_key = item_key(aTHX_ o, key);
+     RETVAL = py_key ? PyObject_GetItem(o, py_key) : NULL;
+     Py_XDECREF(py_key);
      if (!RETVAL)
          croak_on_py_exception();
    OUTPUT:
@@ -347,27 +358,14 @@ PyObject_SetItem(o, key, v)
      PyObject *py_key;
      PyObject *py_v;
    CODE:
-     ASSERT_LOCK_PERL;
-     ENTER_PYTHON;
+     py_key = item_key(aTHX_ o, key);
      PERL_LOCK;
-     py_v   = sv2pyo(v);
+     py_v = py_key ? sv2pyo(v) : NULL;
      PERL_UNLOCK;
-     if (PyList_Check(o) || PyTuple_Check(o)) {
-      int index;
-      ENTER_PERL;
-      index = SvIV(key);
-      ENTER_PYTHON;
-      RETVAL = PySequence_SetItem(o, index, py_v);
-     }
-     else {
-          PERL_LOCK;
-          py_key = sv2pyo(key);
-          PERL_UNLOCK;
-          RETVAL = PyObject_SetItem(o, py_key, py_v);
-          Py_DECREF(py_key);
-     }
-     Py_DECREF(py_v);
-     if (RETVAL == -1)
+     RETVAL = py_v ? PyObject_SetItem(o, py_key, py_v) : -1;
+     Py_XDECREF(py_key);
+     Py_XDECREF(py_v);
+     if (RETVAL < 0)
          croak_on_py_exception();
      ENTER_PERL;
    OUTPUT:
@@ -401,23 +399,10 @@ PyObject_DelItem(o, key)
      dCTX;
      PyObject *py_key;
    CODE:
-     ASSERT_LOCK_PERL;
-     ENTER_PYTHON;
-     if (PyList_Check(o) || PyTuple_Check(o)) {
-        int index;
-        ENTER_PERL;
-        index = SvIV(key);
-        ENTER_PYTHON;
-        RETVAL = PySequence_DelItem(o, index);
-     }
-     else {
-          PERL_LOCK;
-          py_key = sv2pyo(key);
-          PERL_UNLOCK;
-          RETVAL = PyObject_DelItem(o, py_key);
-          Py_DECREF(py_key);
-     }
-     if (RETVAL == -1)
+     py_key = item_key(aTHX_ o, key);
+     RETVAL = py_key ? PyObject_DelItem(o, py_key) : -1;
+     Py_XDECREF(py_key);
+     if (RETVAL < 0)
          croak_on_py_exception();
      ENTER_PERL;
    OUTPUT:
@@ -440,7 +425,7 @@ PyObject_RichCompareBool(o1, o2, opid)
    OUTPUT:
      RETVAL
 
-int
+IV
 PyObject_Hash(o)
      PyObject *o
    PREINIT:
@@ -464,7 +449,7 @@ id(o)
    OUTPUT:
      RETVAL
 
-int
+IV
 PyObject_Length(o)
      PyObject *o
    PREINIT:
@@ -490,6 +475,8 @@ PyObject_IsTrue(o,...)
      ASSERT_LOCK_PERL;
      ENTER_PYTHON;
      RETVAL = PyObject_IsTrue(o);
+     if (RETVAL < 0)
+         croak_on_py_exception();
      ENTER_PERL;
    OUTPUT:
      RETVAL
@@ -891,8 +878,10 @@ type(self)
     case 3:    RETVAL = self->traceback; break;
     default: croak("Unknown attribute (%d)", (int)ix);
         }
+        if (!RETVAL)
+            XSRETURN_UNDEF;
         ENTER_PYTHON;
-        Py_XINCREF(RETVAL);
+        Py_INCREF(RETVAL);
         ENTER_PERL;
       OUTPUT:
     RETVAL

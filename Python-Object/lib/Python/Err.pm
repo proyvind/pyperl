@@ -59,6 +59,12 @@ stringified as:
 
    "$type: $value"
 
+=item $err->matches($type)
+
+Match a Python exception class or the name of a built-in exception class
+using Python subclass rules. This also works for exception classes added
+after PyPerl was built, including C<ExceptionGroup> on Python 3.11 onwards.
+
 =item $err->as_bool
 
 Overloaded for boolean tests and will always return TRUE, so it is not
