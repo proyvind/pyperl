@@ -4,6 +4,10 @@
 /* Copyright 2000-2001 ActiveState */
 
 void lang_lock_init(void);
+#ifdef USE_ITHREADS
+/* The Perl VM owns each ithread and serializes its execution. */
+extern PerlInterpreter *pyperl_guest_perl(void);
+#endif
 
 /* Callers use these names to describe which interpreter may execute code. */
 #define ASSERT_LOCK_PERL
@@ -24,6 +28,7 @@ void lang_lock_init(void);
 #define PERL_PIN      ((void)0)
 #define PERL_UNPIN    ((void)0)
 #else
+unsigned int pyperl_swap_guest_lock(bool guest, unsigned int depth);
 PyThreadState *pyperl_parked_state(void);
 void pyperl_set_parked_state(PyThreadState *state);
 void pyperl_enter_perl(void);

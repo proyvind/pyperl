@@ -64,11 +64,7 @@ pyo2sv(PyObject *o)
     else if (PyFloat_Check(o)) {
 	return newSVnv(PyFloat_AsDouble(o));
     }
-    else if (PySVRV_Check(o)
-#ifdef MULTI_PERL
-             && ((PySVRV*)o)->owned_by == ctx->perl
-#endif
-            )
+    else if (PySVRV_Check(o) && pyperl_reference_local((PySVRV *)o))
     {
 	return newRV_inc(SvRV(PySVRV_RV(o)));
     }
@@ -149,6 +145,10 @@ sv2pyo(SV *sv)
     }
     if (SvROK(sv)) {
         object = PerlPyObject_pyo_or_null(sv);
+        if (!object && PerlPyObject_uncopyable(sv)) {
+            PyErr_SetString(PyExc_TypeError, "Python object cannot be copied into this Perl ithread");
+            return NULL;
+        }
         return object ? Py_NewRef(object) : PySVRV_New(sv);
     }
     if (!SvOK(sv))

@@ -9,6 +9,7 @@ SV *newPerlPyObject_noinc(PyObject *object);
 SV *newPerlPyObject_inc(PyObject *object);
 PyObject *PerlPyObject_pyo(SV *reference);
 PyObject *PerlPyObject_pyo_or_null(SV *reference);
+bool PerlPyObject_uncopyable(SV *reference);
 void PerlPyObject_transplant(SV *target, SV *donor);
 
 SV *newPerlPyErr(PerlPyErr **error);

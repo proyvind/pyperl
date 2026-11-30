@@ -729,12 +729,11 @@ static PyMethodDef PerlMethods[] = {
 };
 
 
-#define STATE_KEY "_pyperl.native_module"
 
 bridge_state *
 pyperl_state(void)
 {
-    PyObject *module = PySys_GetObject(STATE_KEY);
+    PyObject *module = PySys_GetObject(PYPERL_STATE_KEY);
     /* All callers have entered through this interpreter's initialized module. */
     return PyModule_GetState(module);
 }
@@ -835,7 +834,7 @@ module_exec(PyObject *module)
     if (!registered)
         return -1;
     Py_DECREF(registered);
-    return PySys_SetObject(STATE_KEY, module);
+    return PySys_SetObject(PYPERL_STATE_KEY, module);
 }
 
 static PyModuleDef_Slot module_slots[] = {
@@ -873,8 +872,12 @@ PyInit_perl(void)
 
 #ifdef BOOT_FROM_PERL
 static void
-finish_host_python(pTHX_ void *unused)
+finish_host_python(pTHX_ void *host)
 {
+#ifdef USE_ITHREADS
+    if (aTHX != host)
+        return;  /* Perl copies its exit list into each ithread. */
+#endif
     dCTX;
     ENTER_PYTHON;
     if (Py_FinalizeEx() < 0)
@@ -926,7 +929,11 @@ pyperl_start_python(pTHX)
         croak("Cannot initialize the Python interface to the host Perl");
     }
     Py_DECREF(module);
+#ifdef USE_ITHREADS
+    call_atexit(finish_host_python, aTHX);
+#else
     call_atexit(finish_host_python, NULL);
+#endif
     {
         dCTX;
         ENTER_PERL;

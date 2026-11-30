@@ -2,6 +2,8 @@
 #include "pycompat.h"
 #include <pythread.h>
 #include <stdatomic.h>
+#include <EXTERN.h>
+#include <perl.h>
 
 #include "lang_lock.h"
 
@@ -16,6 +18,16 @@
 static PyThread_type_lock interpreter_lock;
 static THREAD_LOCAL unsigned int lock_depth;
 static THREAD_LOCAL PyThreadState *python_state;
+static THREAD_LOCAL bool guest_execution;
+
+unsigned int
+pyperl_swap_guest_lock(bool guest, unsigned int depth)
+{
+    unsigned int old = lock_depth;
+    guest_execution = guest;
+    lock_depth = depth;
+    return old;
+}
 
 void
 lang_lock_init(void)
@@ -34,7 +46,7 @@ lang_lock_init(void)
 void
 pyperl_perl_lock(void)
 {
-    if (!lock_depth && !PyThread_acquire_lock(interpreter_lock, NOWAIT_LOCK)) {
+    if (!guest_execution && !lock_depth && !PyThread_acquire_lock(interpreter_lock, NOWAIT_LOCK)) {
         Py_BEGIN_ALLOW_THREADS
         PyThread_acquire_lock(interpreter_lock, WAIT_LOCK);
         Py_END_ALLOW_THREADS
@@ -53,7 +65,7 @@ void
 pyperl_perl_unlock(void)
 {
     assert(lock_depth);
-    if (--lock_depth == 0)
+    if (--lock_depth == 0 && !guest_execution)
         PyThread_release_lock(interpreter_lock);
 }
 
@@ -88,7 +100,7 @@ void
 pyperl_enter_perl(void)
 {
     pyperl_python_unlock();
-    if (!lock_depth++)
+    if (!lock_depth++ && !guest_execution)
         PyThread_acquire_lock(interpreter_lock, WAIT_LOCK);
 }
 
