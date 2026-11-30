@@ -39,10 +39,17 @@ Perl built with ithreads. Perl references belong to their originating
 interpreter and operations on them from another interpreter raise
 ValueError. Run the test commands again after switching modes.
 
+In a shared build, CPython subinterpreters see the same Perl globals,
+loaded modules and Perl objects. Each Python interpreter owns its reference
+type, exception class and byte-string setting. A Python callback retained
+in Perl executes in the Python interpreter that created it. Once that
+interpreter closes, calling the retained callback raises a Perl error.
+MULTI_PERL builds use the main Python interpreter and give each Python
+thread a private Perl interpreter.
+
 On free-threaded CPython builds, importing the bridge enables CPython's
-compatibility GIL. Running the bridge with the GIL forced off is
-unsupported. CPython subinterpreters and Perl-created ithreads also need
-separate handling from Python threads in MULTI_PERL mode.
+compatibility GIL. Running with the GIL forced off and calling Python
+from Perl-created ithreads are unsupported.
 
 To start Python from Perl, build against a shared CPython library:
 

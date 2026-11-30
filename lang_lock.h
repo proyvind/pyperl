@@ -12,7 +12,11 @@ void lang_lock_init(void);
 
 #ifdef MULTI_PERL
 #define ENTER_PERL   do { ctx->last_py_state = PyEval_SaveThread(); } while (0)
-#define ENTER_PYTHON do { PyEval_RestoreThread(ctx->last_py_state); } while (0)
+#define ENTER_PYTHON do { \
+    PyThreadState *resume = ctx->last_py_state; \
+    ctx->last_py_state = NULL; \
+    PyEval_RestoreThread(resume); \
+} while (0)
 #define PYTHON_LOCK   ENTER_PYTHON
 #define PYTHON_UNLOCK ENTER_PERL
 #define PERL_LOCK     ((void)0)
@@ -20,6 +24,8 @@ void lang_lock_init(void);
 #define PERL_PIN      ((void)0)
 #define PERL_UNPIN    ((void)0)
 #else
+PyThreadState *pyperl_parked_state(void);
+void pyperl_set_parked_state(PyThreadState *state);
 void pyperl_enter_perl(void);
 void pyperl_enter_python(void);
 void pyperl_python_lock(void);

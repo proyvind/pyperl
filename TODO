@@ -8,10 +8,6 @@ document the Perl interface.
 Interpreter isolation
 ~~~~~~~~~~~~~~~~~~~~~
 
-* Give each CPython subinterpreter a defined Perl ownership model.
-  Python exception classes, conversion state and native reference types
-  currently live at process scope. Cover interpreter creation, repeated
-  destruction and callbacks in the same process.
 * Support free-threaded CPython with the GIL explicitly disabled. Audit
   borrowed Python references, conversion and teardown of Perl-owned Python
   objects, and simultaneous access to a shared Perl interpreter.

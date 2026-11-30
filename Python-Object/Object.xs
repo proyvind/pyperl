@@ -870,6 +870,7 @@ raise(type, value)
     croak_on_py_exception();
 
 BOOT:
+    pyperl_route_xs(aTHX);
     if (!Py_IsInitialized()) {
 #ifdef BOOT_FROM_PERL
         pyperl_start_python(aTHX);

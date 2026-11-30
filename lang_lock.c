@@ -1,6 +1,7 @@
 /* Copyright 2000-2001 ActiveState */
 #include <Python.h>
 #include <pythread.h>
+#include <stdatomic.h>
 
 #include "lang_lock.h"
 
@@ -19,7 +20,13 @@ static THREAD_LOCAL PyThreadState *python_state;
 void
 lang_lock_init(void)
 {
-    interpreter_lock = PyThread_allocate_lock();
+    static atomic_flag guard = ATOMIC_FLAG_INIT;
+    while (atomic_flag_test_and_set_explicit(&guard, memory_order_acquire)) {
+        /* Another Python interpreter is allocating the process-wide lock. */
+    }
+    if (!interpreter_lock)
+        interpreter_lock = PyThread_allocate_lock();
+    atomic_flag_clear_explicit(&guard, memory_order_release);
     if (!interpreter_lock)
         Py_FatalError("Cannot allocate the Perl interpreter lock");
 }
@@ -48,6 +55,18 @@ pyperl_perl_unlock(void)
     assert(lock_depth);
     if (--lock_depth == 0)
         PyThread_release_lock(interpreter_lock);
+}
+
+PyThreadState *
+pyperl_parked_state(void)
+{
+    return python_state;
+}
+
+void
+pyperl_set_parked_state(PyThreadState *state)
+{
+    python_state = state;
 }
 
 void
