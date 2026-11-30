@@ -1,5 +1,6 @@
 use strict;
 use warnings;
+use utf8;
 use ExtUtils::MakeMaker;
 use File::Path qw(make_path);
 use File::Basename qw(dirname);
@@ -31,6 +32,7 @@ for my $module ('Python.pm', 'Python/Object.pm', 'Python/Err.pm') {
 }
 WriteMakefile(
     NAME => 'Python::Object',
+    AUTHOR => ['ActiveState', 'Per Øyvind Karlsen'],
     VERSION_FROM => 'lib/Python/Object.pm',
     XS => {}, C => [], OBJECT => '',
     INST_LIB => 'forwarders/blib/lib',
