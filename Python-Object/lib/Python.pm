@@ -211,6 +211,16 @@ Use C<Python::await($awaitable)> to run an awaitable to completion on a
 thread with no running event loop. From a callback on a running event
 loop, return the awaitable to Python and await it there.
 
+C<Python::with_async_context($manager, $callback)> and
+C<Python::async_for($iterable, $callback)> return awaitables. The
+callback receives the resource or the current item. It may return an
+ordinary value or an awaitable. Iteration waits for each callback before
+requesting the next item. The context manager receives exceptions and
+cancellation through C<__aexit__>.
+
+    my $work = Python::async_for($stream, sub { process_item($_[0]) });
+    Python::await($work);
+
 =head2 Python API functions
 
 The following functions that map the Python internal C API are made

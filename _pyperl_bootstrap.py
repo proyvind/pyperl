@@ -25,6 +25,25 @@ def with_context(manager, callback):
         return callback(resource)
 
 
+async def with_async_context(manager, callback):
+    """Run a Perl callback in a Python async context and await its result if needed."""
+    from inspect import isawaitable
+
+    async with manager as resource:
+        result = callback(resource)
+        return await result if isawaitable(result) else result
+
+
+async def async_for(iterable, callback):
+    """Visit an async iterable in order with a synchronous or asynchronous callback."""
+    from inspect import isawaitable
+
+    async for item in iterable:
+        result = callback(item)
+        if isawaitable(result):
+            await result
+
+
 def run_awaitable(awaitable):
     """Drive an awaitable when Perl owns the calling thread's event loop."""
     import asyncio
