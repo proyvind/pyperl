@@ -4,9 +4,9 @@
  * This is a python extension module that embeds perl.
  */
 
+#include <Python.h>
 #include <EXTERN.h>
 #include <perl.h>
-#include <Python.h>
 
 #include "thrd_ctx.h"
 #include "perlmodule.h"
@@ -19,8 +19,8 @@ static PyObject *PerlError;
 extern void xs_init (pTHXo);
 
 static char *perl_include;
+static int started_from_perl;
 
-#ifndef BOOT_FROM_PERL
 static int
 initialize_perl_runtime(void)
 {
@@ -54,13 +54,16 @@ initialize_perl_runtime(void)
         PyErr_NoMemory();
         return -1;
     }
-    PERL_SYS_INIT(&argc, &argv);
+    if (!started_from_perl) {
+        PERL_SYS_INIT(&argc, &argv);
+    }
     return 0;
 }
 
 static PerlInterpreter *
 create_perl(void)
 {
+    PerlInterpreter *previous = PERL_GET_CONTEXT;
     PerlInterpreter *p = perl_alloc();
     char *arguments[] = {
         "pyperl", perl_include, "-mPython::Object", "-e", "$| = 1;", NULL
@@ -75,13 +78,12 @@ create_perl(void)
     if (perl_parse(p, xs_init, 5, arguments, NULL) || perl_run(p)) {
         perl_destruct(p);
         perl_free(p);
-        PERL_SET_CONTEXT(NULL);
+        PERL_SET_CONTEXT(previous);
         PyErr_SetString(PyExc_ImportError, "Could not initialize embedded Perl");
         return NULL;
     }
     return p;
 }
-#endif
 
 #ifdef MULTI_PERL
 
@@ -95,10 +97,12 @@ void
 free_perl(PerlInterpreter *p)
 {
     PerlInterpreter *previous = PERL_GET_CONTEXT;
+    if (previous == p)
+        previous = NULL;
     PERL_SET_CONTEXT(p);
     perl_destruct(p);
     perl_free(p);
-    PERL_SET_CONTEXT(previous == p ? NULL : previous);
+    PERL_SET_CONTEXT(previous);
 }
 
 #else /* MULTI_PERL */
@@ -723,41 +727,41 @@ static struct PyModuleDef ModuleDef = {
 };
 
 PyMODINIT_FUNC
-#ifdef DL_HACK
-PyInit_perl2(void)
-#else
 PyInit_perl(void)
-#endif
 {
     PyObject *m;
-#ifndef USE_ITHREADS
-#ifndef MULTI_PERL
-    PerlInterpreter *main_perl;
-#endif
-#endif
-
-    if (PyType_Ready(&SVRVtype) < 0)
+    if (PyType_Ready(&SVRVtype) < 0 || initialize_perl_runtime() < 0)
         return NULL;
-#ifndef BOOT_FROM_PERL
-    if (initialize_perl_runtime() < 0)
-        return NULL;
-#endif
     lang_lock_init();
 #ifdef MULTI_PERL
-    thrd_ctx_init();
-#elif !defined(BOOT_FROM_PERL)
-    main_perl = create_perl();
-    if (!main_perl)
-        return NULL;
-#elif defined(USE_ITHREADS)
-    main_perl = PERL_GET_CONTEXT;
+    thrd_ctx_init(started_from_perl ? PERL_GET_CONTEXT : NULL);
+#else
+    if (!started_from_perl) {
+        PerlInterpreter *p = create_perl();
+        if (!p)
+            return NULL;
+#ifdef USE_ITHREADS
+        main_perl = p;
+#endif
+    }
+#ifdef USE_ITHREADS
+    else {
+        main_perl = PERL_GET_CONTEXT;
+    }
+#endif
 #endif
 
     m = PyModule_Create(&ModuleDef);
     if (!m)
         return NULL;
+#ifdef BOOT_FROM_PERL
+    const int embeds_python = 1;
+#else
+    const int embeds_python = 0;
+#endif
     PerlError = PyErr_NewException("perl.PerlError", NULL, NULL);
     if (!PerlError || PyModule_AddObjectRef(m, "PerlError", PerlError) < 0 ||
+        PyModule_AddIntConstant(m, "BOOT_FROM_PERL", embeds_python) < 0 ||
 #ifdef MULTI_PERL
         PyModule_AddIntConstant(m, "MULTI_PERL", 1) < 0
 #else
@@ -770,3 +774,62 @@ PyInit_perl(void)
     }
     return m;
 }
+
+#ifdef BOOT_FROM_PERL
+static void
+finish_host_python(pTHX_ void *unused)
+{
+    dCTX;
+    ENTER_PYTHON;
+    if (Py_FinalizeEx() < 0)
+        Perl_warn(aTHX_ "Could not flush Python streams during shutdown");
+}
+
+void
+pyperl_start_python(pTHX)
+{
+    SV *directory = get_sv("Python::Object::module_dir", 0);
+    PyObject *path, *module;
+    PyConfig config;
+    PyStatus status;
+    const char *program = PYPERL_EXECUTABLE;
+    if (started_from_perl)
+        croak("An earlier attempt to initialize embedded Python failed");
+    if (!directory || !SvOK(directory))
+        croak("Cannot locate the PyPerl modules");
+    if (PyImport_AppendInittab("perl", PyInit_perl) < 0)
+        croak("Cannot register the built-in perl module");
+
+    started_from_perl = 1;
+    /* Outside the build environment, let CPython locate a matching runtime. */
+    if (PerlLIO_access(program, 0) != 0)
+        program = "python" Py_STRINGIFY(PY_MAJOR_VERSION) "." Py_STRINGIFY(PY_MINOR_VERSION);
+    PyConfig_InitPythonConfig(&config);
+    config.install_signal_handlers = 0;
+    status = PyConfig_SetBytesString(&config, &config.program_name, program);
+    if (!PyStatus_Exception(status))
+        status = Py_InitializeFromConfig(&config);
+    PyConfig_Clear(&config);
+    if (PyStatus_Exception(status))
+        croak("Cannot start embedded Python: %s",
+              status.err_msg ? status.err_msg : "initialization interrupted");
+    path = PyUnicode_DecodeFSDefault(SvPV_nolen(directory));
+    if (!path || PyList_Insert(PySys_GetObject("path"), 0, path) < 0) {
+        Py_XDECREF(path);
+        PyErr_Print();
+        croak("Cannot add the PyPerl directory to Python's search path");
+    }
+    Py_DECREF(path);
+    module = PyImport_ImportModule("perl");
+    if (!module) {
+        PyErr_Print();
+        croak("Cannot initialize the Python interface to the host Perl");
+    }
+    Py_DECREF(module);
+    call_atexit(finish_host_python, NULL);
+    {
+        dCTX;
+        ENTER_PERL;
+    }
+}
+#endif

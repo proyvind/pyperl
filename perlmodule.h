@@ -4,6 +4,10 @@
 /* Copyright 2000-2001 ActiveState
  */
 
+#ifdef BOOT_FROM_PERL
+void pyperl_start_python(pTHX);
+#endif
+
 void propagate_errsv(void);
 PyObject *call_perl(const char *method, SV* obj, I32 gimme,
 		    PyObject *args, PyObject *keywds);

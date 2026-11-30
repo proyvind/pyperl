@@ -4,9 +4,9 @@
  * svrv_objects encapsulate a perl SvRV().
  */
 
+#include <Python.h>
 #include <EXTERN.h>
 #include <perl.h>
-#include <Python.h>
 #include <stdbool.h>
 
 #ifdef __cplusplus
@@ -1388,9 +1388,8 @@ static PySequenceMethods pysvrv_as_sequence = {
 };
 
 
-//XXX must compile as a C++ file on Windows
 PyTypeObject SVRVtype = {
-    PyVarObject_HEAD_INIT(&PyType_Type, 0)
+    PyVarObject_HEAD_INIT(NULL, 0)
     .tp_name = "perl ref",
     .tp_basicsize = sizeof(PySVRV),
     .tp_dealloc = (destructor)pysvrv_dealloc,

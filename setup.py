@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 
+import json
 import os
 from pathlib import Path
 import shlex
@@ -15,9 +16,10 @@ from setuptools.command.build_ext import build_ext
 ROOT = Path(__file__).resolve().parent
 XS = ROOT / "Python-Object"
 PERL = os.environ.get("PERL", "perl")
-MAKE = os.environ.get("MAKE", "make")
 MULTI_PERL = os.environ.get("PYPERL_MULTI_PERL") == "1" or (ROOT / "MULTI_PERL").is_file()
-BOOT_FROM_PERL = (ROOT / "BOOT_FROM_PERL").is_file()
+BOOT_FROM_PERL = (
+    os.environ.get("PYPERL_BOOT_FROM_PERL") == "1" or (ROOT / "BOOT_FROM_PERL").is_file()
+)
 
 compile_flags = shlex.split(
     subprocess.check_output([PERL, "-MExtUtils::Embed", "-e", "ccopts"], text=True)
@@ -25,13 +27,20 @@ compile_flags = shlex.split(
 link_flags = shlex.split(
     subprocess.check_output([PERL, "-MExtUtils::Embed", "-e", "ldopts"], text=True)
 )
-libperl, libpaths, dlsrc = subprocess.check_output(
-    [PERL, "-MConfig", "-e", 'print join "\n", @Config{qw(libperl libpth dlsrc)}'],
+libperl, libpaths, dlext, archlib, ithreads = subprocess.check_output(
+    [PERL, "-MConfig", "-e", r'print join "\n", map { $Config{$_} // "undef" } '
+     'qw(libperl libpth dlext archlib useithreads)'],
     text=True,
 ).splitlines()
 
+if MULTI_PERL and ithreads != "define":
+    raise RuntimeError("MULTI_PERL requires Perl built with ithreads")
+
 # Some distributions ship only a versioned shared library.
-if "-lperl" in link_flags:
+if sys.platform == "cygwin":
+    # The import library already records Perl's transitive DLL dependencies.
+    link_flags = [f"-L{archlib}/CORE", "-lperl"]
+elif "-lperl" in link_flags:
     candidates = [
         Path(flag[2:]) for flag in link_flags if flag.startswith("-L")
     ] + [Path(path) for path in shlex.split(libpaths)]
@@ -48,81 +57,80 @@ if MULTI_PERL:
     macros.append(("MULTI_PERL", None))
     sources.append("thrd_ctx.c")
 if BOOT_FROM_PERL:
-    macros.append(("BOOT_FROM_PERL", None))
+    macros.extend([("BOOT_FROM_PERL", None),
+                   ("PYPERL_EXECUTABLE", json.dumps(sys.executable))])
 
-use_dlopen = not BOOT_FROM_PERL and dlsrc == "dl_dlopen.xs"
-extensions = [
-    Extension(
-        "perl2" if use_dlopen else "perl",
-        sources=sources,
-        define_macros=macros + ([("DL_HACK", None)] if use_dlopen else []),
-        extra_compile_args=compile_flags,
-        extra_link_args=[] if BOOT_FROM_PERL else link_flags,
-        depends=["lang_lock.h", "lang_map.h", "perlmodule.h", "pyo.h",
-                 "svrv_object.h", "thrd_ctx.h", "try_perlapi.h",
-                 "Python-Object/PerlPyErr.h"],
-    )
-]
-if use_dlopen:
-    extensions.append(Extension(
-        "perl", sources=["dlhack.c"], libraries=["dl"],
-        define_macros=[("EXT_SUFFIX", f'"{sysconfig.get_config_var("EXT_SUFFIX")}"')],
-    ))
+# Perl's loader and Python's extension loader must open the same binary.
+native = Extension(
+    "_pyperl.auto.Python.Object.Object",
+    sources=sources,
+    include_dirs=[str(XS)],
+    define_macros=macros,
+    extra_compile_args=compile_flags,
+    extra_link_args=link_flags,
+    depends=["lang_lock.h", "lang_map.h", "perlmodule.h", "pyo.h",
+             "svrv_object.h", "thrd_ctx.h", "try_perlapi.h",
+             "Python-Object/PerlPyErr.h", "Python-Object/Object.xs", "Python-Object/typemap"],
+)
+
+if BOOT_FROM_PERL and sys.platform not in {"win32", "cygwin"}:
+    library = sysconfig.get_config_var("LDLIBRARY")
+    for directory in (sysconfig.get_config_var("LIBDIR"), Path(sys.base_prefix) / "lib"):
+        if directory and library and (Path(directory) / library).is_file() and not library.endswith(".a"):
+            native.extra_link_args.append(str(Path(directory) / library))
+            native.runtime_library_dirs = [str(directory)]
+            break
+    else:
+        raise RuntimeError("Embedding Python in Perl requires a shared libpython")
 
 
 class BuildExt(build_ext):
+    def get_ext_filename(self, fullname):
+        return os.path.join(*fullname.split(".")) + "." + dlext
+
+    def get_export_symbols(self, ext):
+        return ["PyInit_perl", "boot_Python__Object"]
+
     def run(self):
         mode = "multi" if MULTI_PERL else "shared"
+        if BOOT_FROM_PERL:
+            mode += "-embed-python"
         temporary = Path(self.build_temp)
         stamp = temporary / "pyperl-mode"
         if not stamp.is_file() or stamp.read_text() != mode:
             self.force = True
         self.build_temp = str(temporary / mode)
-        work = Path(self.build_temp).resolve() / "xs"
-        xs_build = work / "Python-Object"
-        xs_build.mkdir(parents=True, exist_ok=True)
-        for path in XS.rglob("*"):
-            if path.is_file() and (
-                path.suffix in {".pm", ".xs", ".h", ".py"}
-                or path.name in {"Makefile.PL", "MANIFEST", "typemap"}
-            ) and "blib" not in path.relative_to(XS).parts:
-                target = xs_build / path.relative_to(XS)
-                target.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(path, target)
-        for header in ROOT.glob("*.h"):
-            shutil.copy2(header, work)
-        if not BOOT_FROM_PERL:
-            xsinit = work / "perlxsi.c"
-            if not xsinit.is_file():
-                subprocess.run([PERL, "-MExtUtils::Embed", "-e", "xsinit",
-                                "--", "-o", str(xsinit)], cwd=work, check=True)
-            self.extensions[0].sources = [*sources, str(xsinit)]
-        environment = {
-            **os.environ,
-            "PYTHON": sys.executable,
-            "PYPERL_MULTI_PERL": "1" if MULTI_PERL else "0",
-            "PYPERL_BOOT_FROM_PERL": "1" if BOOT_FROM_PERL else "0",
-        }
-        subprocess.run([PERL, "Makefile.PL"], cwd=xs_build, env=environment, check=True)
-        subprocess.run([MAKE], cwd=xs_build, env=environment, check=True)
-        super().run()
+        work = Path(self.build_temp).resolve()
+        work.mkdir(parents=True, exist_ok=True)
+        xsinit = work / "perlxsi.c"
+        if not xsinit.exists():
+            subprocess.run([PERL, "-MExtUtils::Embed", "-e", "xsinit",
+                            "--", "-o", str(xsinit)], check=True)
+        object_c = work / "Object.c"
+        subprocess.run([
+            PERL, "-MExtUtils::ParseXS", "-e",
+            "ExtUtils::ParseXS::process_file(filename => $ARGV[0], output => $ARGV[1],"
+            " typemap => [$ARGV[2]], prototypes => 0)",
+            str(XS / "Object.xs"), str(object_c), str(XS / "typemap"),
+        ], check=True)
+        self.extensions[0].sources = [*sources, str(xsinit), str(object_c)]
         destination = Path(self.build_lib) / "_pyperl"
-        if destination.exists():
-            shutil.rmtree(destination)
-        for kind in ("lib", "arch"):
-            shutil.copytree(xs_build / "blib" / kind, destination, dirs_exist_ok=True,
-                            ignore=shutil.ignore_patterns(".exists", "*.bs"))
-        if self.inplace:
-            local = ROOT / "_pyperl"
-            if local.exists():
-                shutil.rmtree(local)
-            shutil.copytree(destination, local)
-            shutil.copy2(ROOT / "_pyperl_bootstrap.py", Path(self.build_lib))
+        destinations = [destination, ROOT / "_pyperl"] if self.inplace else [destination]
+        for bundle in destinations:
+            # Older in-place builds left an extension that shadows perl.py.
+            for name in ("perl", "perl2"):
+                (bundle.parent / (name + sysconfig.get_config_var("EXT_SUFFIX"))).unlink(
+                    missing_ok=True
+                )
+            (bundle / "auto" / "Python" / "Object").mkdir(parents=True, exist_ok=True)
+            shutil.copytree(XS / "lib", bundle, dirs_exist_ok=True)
+            shutil.copy2(XS / "Object.pm", bundle / "Python")
+        super().run()
         stamp.write_text(mode)
 
     def get_outputs(self):
-        bundled = (Path(self.build_lib) / "_pyperl").rglob("*")
-        return super().get_outputs() + [str(path) for path in bundled if path.is_file()]
+        bundled = (Path(self.build_lib) / "_pyperl").rglob("*.pm")
+        return super().get_outputs() + [str(path) for path in bundled]
 
 
 setup(
@@ -132,7 +140,7 @@ setup(
     url="https://github.com/proyvind/pyperl",
     author="ActiveState",
     python_requires=">=3.10",
-    py_modules=["_pyperl_bootstrap", "dbi", "dbi2", "perlpickle", "perlmod"],
-    ext_modules=extensions,
+    py_modules=["perl", "_pyperl_bootstrap", "dbi", "dbi2", "perlpickle", "perlmod"],
+    ext_modules=[native],
     cmdclass={"build_ext": BuildExt},
 )

@@ -10,8 +10,8 @@ as it see fit.
 Build and test
 --------------
 
-PyPerl requires CPython 3.10 or newer, a C compiler with C11 support,
-GNU Make and Perl 5 with its development headers and a shared libperl.
+PyPerl requires CPython 3.10 or newer, a C compiler with C11 support and
+Perl 5 with its development headers and a shared libperl.
 For Debian and Ubuntu, install build-essential, python3-dev, perl and
 libperl-dev. Builds bundle Python::Object for the same Perl ABI used at
 compile time. Rebuild after switching to an incompatible Perl ABI.
@@ -32,6 +32,22 @@ The legacy MULTI_PERL marker file is also recognized. This mode requires
 Perl built with ithreads. Perl references belong to their originating
 interpreter and operations on them from another interpreter raise
 ValueError. Run the test commands again after switching modes.
+
+To start Python from Perl, build against a shared CPython library:
+
+    PYPERL_BOOT_FROM_PERL=1 python -m pip install .
+    pyperl_lib=$(python -c 'from _pyperl_bootstrap import perl_library; print(perl_library)')
+    perl -I"$pyperl_lib" -MPython -e 'print Python::eval("6 * 7"), "\n"'
+
+To make these modules discoverable on Perl's normal search path, run
+`perl Makefile.PL && make install` in Python-Object. Set PYTHON to the
+interpreter where you installed the wheel. Both installations use that
+wheel's copy of the bridge.
+
+The legacy BOOT_FROM_PERL marker enables the same build. Both directions
+share one native module. From embedded Python, importing perl gives access
+to the calling Perl interpreter. In MULTI_PERL mode, additional Python
+threads receive their own Perl interpreters.
 
 The Python API is documented in perlmodule.pod. See
 Python-Object/Object.pm and Python-Object/lib/Python.pm for the Perl

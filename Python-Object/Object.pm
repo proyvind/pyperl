@@ -22,7 +22,17 @@ use overload '""'   => \&Python::PyObject_Str,
 
 $VERSION = '1.00';
 
-Python::Object->bootstrap($VERSION);
+# Python extensions imported later must also see the embedded libpython.
+sub dl_load_flags { 0x01 }
+
+{
+    require File::Basename;
+    require File::Spec;
+    local our $module_dir = File::Spec->rel2abs(
+        File::Spec->catdir(File::Basename::dirname(__FILE__), "..", "..")
+    );
+    Python::Object->bootstrap($VERSION);
+}
 
 # We could have moved these methods to the Python::Object::Array
 # namespace, but that would mean one more level of indirection and is

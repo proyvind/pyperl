@@ -1,6 +1,6 @@
 include Changes README TODO perlmodule.pod dbi-test.py
-include *.h dlhack.c opcode.c opts.pl thrd_ctx.c
-recursive-include Python-Object *.pm *.xs *.h Makefile.PL MANIFEST typemap pyinc.py
+include *.h opcode.c opts.pl thrd_ctx.c
+recursive-include Python-Object *.pm *.xs *.h Makefile.PL typemap
 prune Python-Object/blib
 recursive-include tests *.py
 recursive-include t *.py *.pm
