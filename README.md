@@ -62,8 +62,19 @@ thread a private Perl interpreter.
 On free-threaded CPython 3.13 and later, a shared build runs with the GIL
 disabled. Calls into the process-wide Perl interpreter are serialized while
 other Python threads can execute concurrently. MULTI_PERL builds use
-CPython's compatibility GIL. Calls from Perl-created ithreads need separate
-thread attachment and are currently unsupported.
+CPython's compatibility GIL.
+
+When Perl creates a thread with `threads->create`, Python objects in its
+arguments and Perl variables are copied with Python's `copy.deepcopy`.
+References to the same mutable object and cycles are preserved within a
+copy. A value returned by `join` is copied back. Objects such as locks
+that reject copying raise an error when used in the receiving thread.
+Immutable values can retain their identity. A plain function or another
+callback that the copy protocol would share makes the containing value
+unavailable in the child. Callable instances with independent copies can
+be used as callbacks. A Perl reference retained by a Python callback belongs to the
+Perl thread that created it. Access after that thread exits raises
+`ValueError`.
 
 To start Python from Perl, build against a shared CPython library:
 

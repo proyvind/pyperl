@@ -3,6 +3,8 @@
 
 #include "pycompat.h"
 
+#define PYPERL_STATE_KEY "_pyperl.native_module"
+
 struct pyperl_handle;
 typedef struct {
     PyObject *error;

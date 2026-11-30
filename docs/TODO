@@ -11,9 +11,6 @@ Interpreter isolation
 * Extend GIL-disabled execution to the optional per-thread Perl build.
   Coordinate Perl interpreter disposal with references released on foreign
   Python threads. The shared Perl build already runs with the GIL disabled.
-* Define the lifetime of Python proxies and callbacks when Perl itself
-  clones an interpreter with ithreads. Exercise child exit and parent
-  shutdown separately from Python-created worker threads.
 
 Object protocols
 ~~~~~~~~~~~~~~~~

@@ -38,6 +38,14 @@ assert out == [42]
 atexit.register(lambda: print("shutdown", perl.call("main::twice", 3)))
 print("python", math.factorial(4))
 });
+use Config;
+if ($Config{useithreads} && eval { require threads; 1 }) {
+    my $parent = Python::list(11);
+    my $worker = threads->create(sub { my $copy = shift; $copy->append(23); return $copy }, $parent);
+    my $returned = $worker->join;
+    die "lost child copy" unless Python::len($returned) == 2 && $returned->[1] == 23;
+    die "modified parent" unless Python::len($parent) == 1;
+}
 die "wrong result" unless Python::eval("40 + 2") == 42;
 """
         with temporary_directory() as directory:

@@ -8,6 +8,7 @@
 #include <EXTERN.h>
 #include <perl.h>
 #include <stdbool.h>
+#include <stdatomic.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -19,37 +20,133 @@ extern "C" {
 #include "lang_map.h"
 #include "try_perlapi.h"
 
-#ifdef MULTI_PERL
-static int
-owned_by(PySVRV *self, refcounted_perl *my_perl)
+#ifdef USE_ITHREADS
+/* Perl owns its child VM. Its registry keeps foreign Python finalizers from
+   entering the child after its threads->join or from a different OS thread. */
+typedef struct child_reference {
+    atomic_uint refs;  /* one each for the Perl registry and the Python wrapper */
+    atomic_bool closed;
+    PerlInterpreter *interpreter;
+    SV *value;
+    struct child_reference *next;
+} ChildReference;
+
+typedef struct {
+    ChildReference *head;
+    unsigned int allocations;
+    bool sweeping;
+} ChildRegistry;
+
+static void
+drop_child_ref(ChildReference *ref)
 {
-    if (self->owned_by != my_perl) {
-	PyErr_SetString(PyExc_ValueError,
-			"perl reference accessed in wrong thread");
-	return 0;
-    }
-    return 1;
+    if (atomic_fetch_sub(&ref->refs, 1) == 1)
+        PyMem_RawFree(ref);
 }
 
-#define CHECK_OWNED(ret) do { \
-                            ASSERT_LOCK_PYTHON; \
-                            if (!owned_by(self, ctx->perl)) \
-                                return (ret); \
-                         } while (0)
+static void
+sweep_children(pTHX_ ChildRegistry *registry, bool closing)
+{
+    if (registry->sweeping)
+        return;
+    registry->sweeping = true;
+    ChildReference **link = &registry->head;
+    while (*link) {
+        ChildReference *ref = *link;
+        if (!closing && atomic_load(&ref->refs) > 1) {
+            link = &ref->next;
+            continue;
+        }
+        *link = ref->next;
+        atomic_store(&ref->closed, true);
+        /* The caller has detached Python while running Perl destructors. */
+        SvREFCNT_dec(ref->value);
+        drop_child_ref(ref);
+    }
+    registry->sweeping = false;
+}
 
-#define CHECK_OWNED_PY  CHECK_OWNED((PyObject*)NULL)
-#define CHECK_OWNED_INT CHECK_OWNED(-1)
+static int
+free_child_registry(pTHX_ SV *value, MAGIC *magic)
+{
+    sweep_children(aTHX_ (ChildRegistry *)magic->mg_ptr, true);
+    return 0;
+}
 
+static int
+duplicate_registry(pTHX_ MAGIC *magic, CLONE_PARAMS *params)
+{
+    *(ChildRegistry *)magic->mg_ptr = (ChildRegistry){0};
+    return 0;
+}
 
+static MGVTBL registry_magic = {
+    .svt_free = free_child_registry,
+    .svt_dup = duplicate_registry,
+};
 
+static ChildReference *
+register_child_ref(pTHX_ SV *value)
+{
+    dCTX;
+    SV **slot = hv_fetchs(PL_modglobal, "PyPerl.references", 1);
+    MAGIC *mg = SvMAGICAL(*slot) ? mg_findext(*slot, PERL_MAGIC_ext, &registry_magic) : NULL;
+    if (!mg) {
+        ChildRegistry empty = {0};
+        mg = sv_magicext(*slot, NULL, PERL_MAGIC_ext, &registry_magic,
+                         (const char *)&empty, sizeof(empty));
+        mg->mg_flags |= MGf_DUP;
+    }
+    ChildRegistry *registry = (ChildRegistry *)mg->mg_ptr;
+    if (++registry->allocations == 64) {
+        registry->allocations = 0;
+        PYTHON_UNLOCK;
+        sweep_children(aTHX_ registry, false);
+        PYTHON_LOCK;
+    }
+    ChildReference *ref = PyMem_RawMalloc(sizeof(*ref));
+    if (!ref) {
+        PyErr_NoMemory();
+        return NULL;
+    }
+    atomic_init(&ref->refs, 2);
+    atomic_init(&ref->closed, false);
+    ref->interpreter = aTHX;
+    ref->value = value;
+    ref->next = registry->head;
+    registry->head = ref;
+    return ref;
+}
+#endif
+
+int
+pyperl_reference_local(PySVRV *self)
+{
+#ifdef USE_ITHREADS
+    if (self->child)
+        return !atomic_load(&self->child->closed) &&
+               self->child->interpreter == pyperl_guest_perl();
+    if (pyperl_guest_perl())
+        return 0;
+#endif
+#ifdef MULTI_PERL
+    return self->owned_by == get_thread_ctx()->perl;
 #else
+    return 1;
+#endif
+}
 
-#define CHECK_OWNED     /* empty */
-#define CHECK_OWNED_PY  /* empty */
-#define CHECK_OWNED_INT /* empty */
+static int
+check_owner(PySVRV *self)
+{
+    if (pyperl_reference_local(self))
+        return 1;
+    PyErr_SetString(PyExc_ValueError, "perl reference accessed in wrong thread");
+    return 0;
+}
 
-#endif /* MULTI_PERL */
-
+#define CHECK_OWNED_PY do { if (!check_owner(self)) return NULL; } while (0)
+#define CHECK_OWNED_INT do { if (!check_owner(self)) return -1; } while (0)
 
 PyObject*
 PySVRV_New(SV* rv)
@@ -64,9 +161,22 @@ PySVRV_New(SV* rv)
     /* The caller may later assign another value to its Perl scalar. */
     self->rv = newRV_inc(SvRV(rv));
     self->kind = SvTYPE(SvRV(rv));
+#ifdef USE_ITHREADS
+    if (pyperl_guest_perl()) {
+        self->child = register_child_ref(aTHX_ self->rv);
+        if (!self->child) {
+            SvREFCNT_dec(self->rv);
+            type->tp_free((PyObject *)self);
+            Py_DECREF(type);
+            return NULL;
+        }
+    }
+#endif
 #ifdef MULTI_PERL
-	self->owned_by = ctx->perl;
-	ctx->perl->refcnt++;
+    if (!self->child) {
+        self->owned_by = ctx->perl;
+        ctx->perl->refcnt++;
+    }
 #endif
     self->methodname = NULL;
     self->gimme = G_SCALAR;
@@ -76,8 +186,14 @@ PySVRV_New(SV* rv)
 
 
 static void
-pysvrv_dealloc(PySVRV *self)
+release_ref(PySVRV *self)
 {
+#ifdef USE_ITHREADS
+    if (self->child) {
+        drop_child_ref(self->child);
+        return;
+    }
+#endif
     dCTXP;
 #ifdef MULTI_PERL
     refcounted_perl *current = ctx->perl;
@@ -102,6 +218,12 @@ pysvrv_dealloc(PySVRV *self)
     PERL_SET_CONTEXT(current->my_perl);
 #endif
     ENTER_PYTHON;
+}
+
+static void
+pysvrv_dealloc(PySVRV *self)
+{
+    release_ref(self);
     Py_XDECREF(self->methodname);
     PyTypeObject *type = Py_TYPE(self);
     type->tp_free((PyObject *)self);
@@ -1226,10 +1348,8 @@ pysvrv_concat(PySVRV *self, PyObject *other)
         PyErr_SetString(PyExc_TypeError, "Perl array concatenation requires two Perl arrays");
         return NULL;
     }
-#ifdef MULTI_PERL
-    if (!owned_by((PySVRV *)other, ctx->perl))
+    if (!check_owner((PySVRV *)other))
         return NULL;
-#endif
     ENTER_PERL;
     AV *first = (AV *)SvRV(self->rv);
     AV *second = (AV *)SvRV(((PySVRV *)other)->rv);

@@ -7,6 +7,9 @@
 typedef struct {
     PyObject_HEAD
     SV* rv;               /* owned reference scalar with an immutable referent */
+#ifdef USE_ITHREADS
+    struct child_reference *child;
+#endif
     svtype kind;          /* collection dispatch never changes when a referent is blessed */
 #ifdef MULTI_PERL
     /* We want to prevent SV* to leak between interpreters */
@@ -20,3 +23,5 @@ typedef struct {
 #define PySVRV_RV(v)     (((PySVRV*)(v))->rv)
 
 PyObject* PySVRV_New(SV* rv);
+
+int pyperl_reference_local(PySVRV *self);

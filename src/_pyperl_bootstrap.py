@@ -11,6 +11,49 @@ perl_library = os.path.join(os.path.dirname(os.path.realpath(__file__)), "_pyper
 _binary_strings = ContextVar("pyperl_binary_strings", default=False)
 
 
+def _callback_ids(value):
+    """Find callbacks held as data, excluding an instance's class implementation."""
+    from gc import get_referents, is_tracked
+    from types import BuiltinFunctionType, FunctionType, MethodType, ModuleType
+
+    pending = [value]
+    seen = set()
+    callbacks = set()
+    while pending:
+        item = pending.pop()
+        key = id(item)
+        if key in seen:
+            continue
+        seen.add(key)
+        if callable(item):
+            callbacks.add(key)
+        if isinstance(item, (FunctionType, BuiltinFunctionType, type, ModuleType)):
+            continue
+        if isinstance(item, MethodType):
+            pending.append(item.__self__)
+        elif is_tracked(item):
+            pending.extend(child for child in get_referents(item) if child is not type(item))
+    return callbacks
+
+
+def _copy_into_perl_thread(value, memo):
+    from copy import deepcopy
+
+    entries = len(memo)
+    try:
+        copied = deepcopy(value, memo)
+        callbacks = _callback_ids(value)
+        if callbacks and not callbacks.isdisjoint(_callback_ids(copied)):
+            raise TypeError("callback has no independent copy in the Perl ithread")
+        return copied
+    except BaseException:
+        # deepcopy registers containers before visiting their children. Keep
+        # earlier successful copies, and discard this attempt's partial ones.
+        while len(memo) > entries:
+            memo.popitem()
+        raise
+
+
 @contextmanager
 def byte_strings():
     """Read unflagged Perl strings as bytes within this Python context."""

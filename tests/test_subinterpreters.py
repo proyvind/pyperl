@@ -81,6 +81,31 @@ with perl.byte_strings():
             perl.eval("$main::child_callback->(20)")
         perl.eval("undef $main::child_callback; undef $main::parent_callback")
 
+    @unittest.skipIf(interpreters is None or perl.MULTI_PERL, "requires shared Perl and subinterpreters")
+    def test_perl_child_outlives_originating_python_interpreter(self):
+        if not perl.eval("eval { require threads; require Thread::Queue; 1 }"):
+            self.skipTest("Perl ithreads and Thread::Queue are required")
+        perl.eval("$main::pyperl_gate = Thread::Queue->new")
+        child = interpreters.create()
+        try:
+            run(child, """
+import perl
+perl.eval('''sub {
+    $main::pyperl_reader = threads->create(sub {
+        my $copy = shift;
+        $main::pyperl_gate->dequeue;
+        eval { Python::len($copy) };
+        return "$@";
+    }, $_[0]);
+    return 1;
+}''')([17])
+""")
+        finally:
+            interpreters.destroy(child)
+        reason = perl.eval("$main::pyperl_gate->enqueue(1); $main::pyperl_reader->join")
+        self.assertIn("originating Python interpreter has closed", reason)
+        perl.eval("undef $main::pyperl_reader; undef $main::pyperl_gate")
+
     @unittest.skipIf(perl.MULTI_PERL or interpreters is None, "requires user-managed Python subinterpreters and shared Perl")
     def test_two_isolated_interpreters_update_one_perl_global(self):
         children = [interpreters.create(), interpreters.create()]

@@ -36,8 +36,10 @@ PyObject *call_perl(PyObject *method, SV* obj, I32 gimme,
  #else /* MULTI_PERL */
    extern PerlInterpreter *main_perl;
    #define SET_CUR_PERL do { \
-          if (my_perl != main_perl) { \
-             my_perl = main_perl; \
+          PerlInterpreter *target = pyperl_guest_perl(); \
+          if (!target) target = main_perl; \
+          if (my_perl != target) { \
+             my_perl = target; \
              PERL_SET_CONTEXT(my_perl); \
           } \
        } while (0)

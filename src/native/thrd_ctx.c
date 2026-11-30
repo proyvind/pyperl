@@ -65,10 +65,30 @@ initialize_thread_ctx(PerlInterpreter *host)
     return ctx;
 }
 
+#ifdef _MSC_VER
+static __declspec(thread) thread_ctx *guest_context;
+#else
+static _Thread_local thread_ctx *guest_context;
+#endif
+
+thread_ctx *
+pyperl_swap_guest_ctx(thread_ctx *guest)
+{
+    thread_ctx *previous = guest_context;
+    guest_context = guest;
+    return previous;
+}
+
+thread_ctx *
+pyperl_peek_thread_ctx(void)
+{
+    return guest_context ? guest_context : context_get();
+}
+
 thread_ctx *
 get_thread_ctx(void)
 {
-    thread_ctx *ctx = context_get();
+    thread_ctx *ctx = pyperl_peek_thread_ctx();
     return ctx ? ctx : initialize_thread_ctx(NULL);
 }
 
