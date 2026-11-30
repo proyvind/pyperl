@@ -68,6 +68,18 @@ This will load the perl module into the perl interpreter.  If the
 module can not be located or fails to load properly, then a
 C<perl.PerlError> exception is raised.
 
+Python import syntax is also available under C<perlmod>. Preserve the
+Perl package's capitalization and replace C<::> with dots:
+
+    from perlmod.Digest.MD5 import md5_hex
+    digest = md5_hex(b"abc")
+
+An explicit import may name any defined subroutine. A star import uses
+the package's default C<@EXPORT> subroutines. Each call uses the Perl
+interpreter of the calling thread. A missing package raises
+C<ModuleNotFoundError>. If a package exists but fails to load,
+C<ImportError> retains the original C<perl.PerlError> as its cause.
+
 =item perl.call( FUNC, ARGS,... )
 
 This will call the perl function named C<FUNC> with the given
