@@ -221,7 +221,10 @@ for my $name (qw(dir isinstance issubclass range slice iter next bytes bytearray
     };
 }
 
-sub with_context { return funcall(getattr(Import("_pyperl_bootstrap"), "with_context"), @_) }
+for my $name (qw(with_context with_async_context async_for)) {
+    no strict 'refs';
+    *{$name} = sub { return funcall(getattr(Import("_pyperl_bootstrap"), $name), @_) };
+}
 sub await { return funcall(getattr(Import("_pyperl_bootstrap"), "run_awaitable"), @_) }
 
 sub KW {
@@ -239,7 +242,7 @@ our @EXPORT_OK = qw(object int long float complex list tuple dict id raise dup_h
                     funcall apply
                     Import
                     dir isinstance issubclass range slice iter next bytes bytearray memoryview bool aiter anext
-                    KW with_context await
+                    KW with_context with_async_context async_for await
                    );
 
 package Python::Keywords;

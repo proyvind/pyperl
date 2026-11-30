@@ -1,5 +1,5 @@
 import asyncio
-from contextlib import contextmanager
+from contextlib import asynccontextmanager, contextmanager
 import sys
 import unittest
 
@@ -147,3 +147,59 @@ class BridgeProtocols(unittest.TestCase):
             with self.assertRaises(ExceptionGroup) as caught:
                 perl.eval("sub { $_[0]->() }")(fail)
             self.assertIs(caught.exception, group)
+
+    def test_async_iteration_awaits_each_perl_callback(self):
+        events = []
+
+        async def stream():
+            for item in range(3):
+                events.append(("yield", item))
+                yield item
+
+        async def visit(item):
+            await asyncio.sleep(0)
+            events.append(("visit", item))
+
+        consume = perl.eval("""
+            use Python qw(async_for);
+            sub { my ($it, $visit) = @_; async_for($it, sub { $visit->($_[0]) }) }
+        """)
+        asyncio.run(consume(stream(), visit))
+        self.assertEqual(events, [(step, n) for n in range(3) for step in ("yield", "visit")])
+        seen = []
+        perl.eval("sub { Python::await($_[0]) }")(consume(stream(), seen.append))
+        self.assertEqual(seen, [0, 1, 2])
+
+    def test_async_context_handles_errors_and_cancellation(self):
+        events = []
+
+        @asynccontextmanager
+        async def manager():
+            try:
+                yield 21
+            except perl.PerlError as error:
+                events.append(error.value.strip())
+            finally:
+                events.append("exit")
+
+        enter = perl.eval("sub { Python::with_async_context($_[0], $_[1]) }")
+        double = perl.eval("sub { 2 * $_[0] }")
+        fail = perl.eval(r'sub { die "perl callback\n" }')
+
+        async def run():
+            self.assertEqual(await enter(manager(), double), 42)
+            self.assertIsNone(await enter(manager(), fail))
+            started = asyncio.Event()
+
+            async def wait(value):
+                started.set()
+                await asyncio.Future()
+
+            task = asyncio.create_task(enter(manager(), wait))
+            await started.wait()
+            task.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await task
+
+        asyncio.run(run())
+        self.assertEqual(events, ["exit", "perl callback", "exit", "exit"])
