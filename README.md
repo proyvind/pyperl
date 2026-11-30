@@ -1,5 +1,4 @@
-pyperl - Perl for Python
-------------------------
+# PyPerl
 
 This is a Python extension module that makes it possible to embed Perl
 interpreter(s) in any Python program.  It can be used to invoke
@@ -37,8 +36,8 @@ standard distutils can build the extension on those versions.
 For local development, build the extension and run both suites:
 
     python setup.py build_ext --inplace
-    python tests/run.py
-    PYTHONPATH="$PWD" PYTHONUNBUFFERED=1 prove --exec python t/*.py
+    PYTHONPATH=src python tests/run.py
+    PYTHONPATH="$PWD/src:$PWD" PYTHONUNBUFFERED=1 prove --exec python t/*.py
 
 On slow emulators, PYPERL_TEST_TIMEOUT controls how many seconds the tests
 allow for worker threads and subprocesses. The default is 120.
@@ -87,29 +86,34 @@ share one native module. From embedded Python, importing perl gives access
 to the calling Perl interpreter. In MULTI_PERL mode, additional Python
 threads receive their own Perl interpreters.
 
-The Python API is documented in perlmodule.pod. See
-Python-Object/Object.pm and Python-Object/lib/Python.pm for the Perl
+The Python API is documented in docs/perlmodule.pod. See
+Python-Object/lib/Python/Object.pm and Python-Object/lib/Python.pm for the Perl
 side of the bridge. The dbi and dbi2 adapters additionally require
 Perl's DBI and a driver for the chosen database. With DBI and
-DBD::SQLite installed, python dbi-test.py runs the adapter integration
+DBD::SQLite installed, python tools/check_dbi.py runs the adapter integration
 tests against an in-memory database. The unittest suite also runs these
 tests when both Perl modules are available.
 
---------------------------------------------------------------------
-(C) 2000-2001 ActiveState.
+## Building distributions
 
-This code is distributed under the same terms as Perl; you can
-redistribute it and/or modify it under the terms of either the GNU
-General Public License or the Artistic License.
+The Python modules are under `src/`, and their C and XS sources are under
+`src/native/`. The Perl distribution uses `Python-Object/lib/`. The public
+Python import names and the Perl module names are the same in a wheel
+and a source installation.
 
-THIS SOFTWARE IS PROVIDED BY ACTIVESTATE `AS IS'' AND ANY EXPRESSED OR
-IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
-WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
-DISCLAIMED.  IN NO EVENT SHALL ACTIVESTATE OR ITS CONTRIBUTORS BE
-LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
-CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
-SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR
-BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY,
-WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE
-OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN
-IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+With a current Python and the Perl development files installed, run:
+
+    python -m pip install build twine
+    python -m build
+    python -m twine check --strict dist/*
+
+The build produces a source archive and a native wheel built from that archive.
+The source archive is the portable PyPI distribution. A local Linux wheel
+links against the installed libperl. Its platform tag does not identify the
+Perl ABI or the optional build modes. Distribute such wheels only to matching
+runtimes. Build release artifacts from a clean checkout.
+
+Installing the wheel also installs `perlsh`, an interactive Perl prompt
+hosted by Python. Run `python -m perlsh` on legacy source installations.
+
+The distribution includes the original license notice and both license texts.

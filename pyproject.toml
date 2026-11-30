@@ -1,7 +1,33 @@
 [build-system]
 requires = [
-    "setuptools>=64; python_version >= '3.7'",
-    "setuptools>=40.8; python_version < '3.7'",
-    "wheel",
+    "setuptools>=77.0.3; python_version >= '3.9'",
+    "setuptools>=40.8,<61; python_version < '3.9'",
+    "wheel; python_version < '3.9'",
 ]
 build-backend = "setuptools.build_meta"
+
+[project]
+name = "pyperl"
+dynamic = ["version"]
+description = "Embed Perl in CPython and call Python from Perl"
+readme = "README.md"
+requires-python = ">=3.0"
+authors = [{name = "ActiveState"}]
+license = "Artistic-1.0-Perl OR GPL-1.0-or-later"
+license-files = ["LICENSE", "licenses/*"]
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: Implementation :: CPython",
+    "Programming Language :: Perl",
+    "Programming Language :: C",
+]
+
+[project.urls]
+Repository = "https://github.com/proyvind/pyperl"
+Issues = "https://github.com/proyvind/pyperl/issues"
+
+[project.scripts]
+perlsh = "perlsh:main"
+
+[tool.setuptools.dynamic]
+version = {file = "VERSION"}

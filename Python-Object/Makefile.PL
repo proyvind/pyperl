@@ -31,7 +31,7 @@ for my $module ('Python.pm', 'Python/Object.pm', 'Python/Err.pm') {
 }
 WriteMakefile(
     NAME => 'Python::Object',
-    VERSION_FROM => 'Object.pm',
+    VERSION_FROM => 'lib/Python/Object.pm',
     XS => {}, C => [], OBJECT => '',
     INST_LIB => 'forwarders/blib/lib',
     INST_ARCHLIB => 'forwarders/blib/arch',

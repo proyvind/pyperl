@@ -1,8 +1,8 @@
 PyPerl compatibility work
 -------------------------
 
-The README describes supported builds. perlmodule.pod documents the
-Python interface. Python-Object/lib/Python.pm and Python-Object/Object.pm
+README.md describes supported builds. docs/perlmodule.pod documents the
+Python interface. Python-Object/lib/Python.pm and Python-Object/lib/Python/Object.pm
 document the Perl interface.
 
 Interpreter isolation

@@ -1,7 +1,11 @@
-include _pyperl_async.py
-include Changes README TODO perlmodule.pod dbi-test.py
-include *.h opcode.c opts.pl thrd_ctx.c
-recursive-include Python-Object *.pm *.xs *.h Makefile.PL typemap
-prune Python-Object/blib
+include pyproject.toml VERSION LICENSE README.md CHANGELOG
+recursive-include licenses *
+recursive-include src/native *.c *.h *.xs typemap
+include src/_pyperl_async.py
+include Python-Object/Makefile.PL
+recursive-include Python-Object/lib *.pm
+recursive-include docs *
 recursive-include tests *.py *.c
 recursive-include t *.py *.pm
+include tools/*.py tools/*.pl
+global-exclude *.py[cod]
