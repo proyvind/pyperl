@@ -141,6 +141,33 @@ class TestBridge(Case):
         perl.eval("sub { my $v = [13]; $_[0]->($v); $v = [9] }")(saved.append)
         self.assertEqual(list(saved[0]), [13])
 
+        receiver = perl.eval("sub PyPerlRebind::replace { $_[0] = [] };"
+                             "bless { value => 42 }, 'PyPerlRebind'")
+        receiver.replace()
+        self.assertEqual(receiver["value"], 42)
+
+    def test_concurrent_bound_method_settings(self):
+        if perl.MULTI_PERL:
+            self.skipTest("a bound Perl method belongs to its worker in this build")
+        obj = perl.eval("sub PyPerlRace::left { 1 }; sub PyPerlRace::right { 2 };"
+                        "bless {}, 'PyPerlRace'")
+        method = obj.left
+        ready = threading.Event()
+
+        def exercise(label):
+            ready.wait(120)
+            for count in range(100):
+                method.__methodname__ = label
+                method.__wantarray__ = bool(count % 2)
+                self.assertIn(method(), (1, 2, (1,), (2,)))
+                self.assertIn(method.__methodname__, ("left", "right"))
+                self.assertIn("method", repr(method))
+
+        tasks = [start(exercise, label) for label in ("left", "right", "left", "right")]
+        ready.set()
+        for task in tasks:
+            task.result()
+
     def test_extended_slices_and_sort(self):
         array = perl.array([5, 1, 3, 2, 4])
         self.assertEqual(list(array[::-2]), [4, 3, 5])

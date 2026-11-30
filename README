@@ -62,9 +62,11 @@ interpreter closes, calling the retained callback raises a Perl error.
 MULTI_PERL builds use the main Python interpreter and give each Python
 thread a private Perl interpreter.
 
-On free-threaded CPython builds, importing the bridge enables CPython's
-compatibility GIL. Running with the GIL forced off and calling Python
-from Perl-created ithreads are unsupported.
+On free-threaded CPython 3.13 and later, a shared build runs with the GIL
+disabled. Calls into the process-wide Perl interpreter are serialized while
+other Python threads can execute concurrently. MULTI_PERL builds use
+CPython's compatibility GIL. Calls from Perl-created ithreads need separate
+thread attachment and are currently unsupported.
 
 To start Python from Perl, build against a shared CPython library:
 

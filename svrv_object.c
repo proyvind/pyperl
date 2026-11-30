@@ -63,6 +63,7 @@ PySVRV_New(SV* rv)
 	return NULL;
     /* The caller may later assign another value to its Perl scalar. */
     self->rv = newRV_inc(SvRV(rv));
+    self->kind = SvTYPE(SvRV(rv));
 #ifdef MULTI_PERL
 	self->owned_by = ctx->perl;
 	ctx->perl->refcnt++;
@@ -129,7 +130,7 @@ pysvrv_contains(PySVRV *self, PyObject *key)
     CHECK_OWNED_INT;
     SET_CUR_PERL;
     value = SvRV(self->rv);
-    if (SvTYPE(value) == SVt_PVAV) {
+    if (self->kind == SVt_PVAV) {
         for (Py_ssize_t index = 0;; index++) {
             PyObject *item = PySequence_GetItem((PyObject *)self, index);
             int equal;
@@ -145,7 +146,7 @@ pysvrv_contains(PySVRV *self, PyObject *key)
                 return equal;
         }
     }
-    if (SvTYPE(value) != SVt_PVHV) {
+    if (self->kind != SVt_PVHV) {
         PyErr_SetString(PyExc_TypeError, "Perl reference is not a collection");
         return -1;
     }
@@ -214,7 +215,7 @@ pysvrv_keys(PySVRV *self, PyObject *args)
     CHECK_OWNED_PY;
 
     ASSERT_LOCK_PYTHON;
-    assert(SvTYPE(SvRV(self->rv)) == SVt_PVHV);
+    assert(self->kind == SVt_PVHV);
     return do_hash_kv((HV*)SvRV(self->rv), TRUE, FALSE);
 }
 
@@ -226,7 +227,7 @@ pysvrv_values(PySVRV *self, PyObject *args)
     CHECK_OWNED_PY;
 
     ASSERT_LOCK_PYTHON;
-    assert(SvTYPE(SvRV(self->rv)) == SVt_PVHV);
+    assert(self->kind == SVt_PVHV);
     return do_hash_kv((HV*)SvRV(self->rv), FALSE, TRUE);
 }
 
@@ -237,7 +238,7 @@ pysvrv_items(PySVRV *self, PyObject *args)
     CHECK_OWNED_PY;
     SET_CUR_PERL;
     ASSERT_LOCK_PYTHON;
-    assert(SvTYPE(SvRV(self->rv)) == SVt_PVHV);
+    assert(self->kind == SVt_PVHV);
     return do_hash_kv((HV*)SvRV(self->rv), TRUE, TRUE);
 }
 
@@ -288,7 +289,7 @@ pysvrv_clear(PySVRV *self, PyObject *args)
     ENTER_PERL;
     SET_CUR_PERL;
 
-    assert(SvTYPE(SvRV(self->rv)) == SVt_PVHV);
+    assert(self->kind == SVt_PVHV);
     int status = try_hash_clear((HV *)SvRV(self->rv));
 
     ENTER_PYTHON;
@@ -692,12 +693,19 @@ pysvrv_getattro(PySVRV *self, PyObject *nameobj)
         PyErr_SetObject(PyExc_AttributeError, nameobj);
         return NULL;
     }
-    if (strEQ(name, "__wantarray__"))
-        return self->gimme == G_VOID ? Py_NewRef(Py_None) : PyLong_FromLong(self->gimme == G_ARRAY);
-    if (strEQ(name, "__methodname__"))
-        return Py_NewRef(self->methodname ? self->methodname : Py_None);
-
     PERL_LOCK;
+    I32 gimme = self->gimme;
+    bool bound_method = self->methodname != NULL;
+    if (strEQ(name, "__wantarray__")) {
+        PERL_UNLOCK;
+        return gimme == G_VOID ? Py_NewRef(Py_None) : PyLong_FromLong(gimme == G_ARRAY);
+    }
+    if (strEQ(name, "__methodname__")) {
+        PyObject *method = Py_NewRef(bound_method ? self->methodname : Py_None);
+        PERL_UNLOCK;
+        return method;
+    }
+
     SET_CUR_PERL;
     SV *value = SvRV(self->rv);
     svtype type = SvTYPE(value);
@@ -724,7 +732,7 @@ pysvrv_getattro(PySVRV *self, PyObject *nameobj)
         SvREFCNT_dec(item);
         ENTER_PYTHON;
         return result;
-    } else if (blessed && !self->methodname) {
+    } else if (blessed && !bound_method) {
         PySVRV *bound = (PySVRV *)PySVRV_New(self->rv);
         PERL_UNLOCK;
         if (!bound)
@@ -734,7 +742,7 @@ pysvrv_getattro(PySVRV *self, PyObject *nameobj)
             bound->gimme = G_ARRAY;
         } else {
             bound->methodname = Py_NewRef(nameobj);
-            bound->gimme = self->gimme;
+            bound->gimme = gimme;
         }
         if (!bound->methodname) {
             Py_DECREF(bound);
@@ -743,7 +751,7 @@ pysvrv_getattro(PySVRV *self, PyObject *nameobj)
         return (PyObject *)bound;
     } else {
         PERL_UNLOCK;
-        if (!self->methodname && (type == SVt_PVAV || type == SVt_PVHV)) {
+        if (!bound_method && (type == SVt_PVAV || type == SVt_PVHV)) {
             PyMethodDef *methods = type == SVt_PVHV ? hash_methods : array_methods;
             for (PyMethodDef *method = methods; method->ml_name; method++) {
                 if (strEQ(method->ml_name, name))
@@ -781,14 +789,12 @@ pysvrv_setattro(PySVRV *self, PyObject *nameobj, PyObject *val)
     }
 
     if (strcmp(name, "__wantarray__") == 0) {
-	if (val == Py_None)
-	    self->gimme = G_VOID;
-        else {
-            int truth = PyObject_IsTrue(val);
-            if (truth < 0)
-                return -1;
-            self->gimme = truth ? G_ARRAY : G_SCALAR;
-        }
+        int truth = PyObject_IsTrue(val);
+        if (truth < 0)
+            return -1;
+        PERL_LOCK;
+        self->gimme = val == Py_None ? G_VOID : truth ? G_ARRAY : G_SCALAR;
+        PERL_UNLOCK;
         status = 0;
     }
     else if (strcmp(name, "__methodname__") == 0) {
@@ -805,7 +811,11 @@ pysvrv_setattro(PySVRV *self, PyObject *nameobj, PyObject *val)
             PyErr_SetString(PyExc_ValueError, "Perl method name contains a null byte");
             return -1;
         }
-        Py_XSETREF(self->methodname, Py_NewRef(val));
+        PERL_LOCK;
+        PyObject *previous = self->methodname;
+        self->methodname = Py_NewRef(val);
+        PERL_UNLOCK;
+        Py_XDECREF(previous);
         status = 0;
     }
     else if (strcmp(name, "__class__") == 0) {
@@ -888,8 +898,11 @@ pysvrv_call(PySVRV *self, PyObject *arg, PyObject *kw)
     PyObject *res;
     ASSERT_LOCK_PYTHON;
     CHECK_OWNED_PY;
+    PERL_LOCK;
     PyObject *method = Py_XNewRef(self->methodname);
-    res = call_perl(method, self->rv, self->gimme, arg, kw);
+    I32 gimme = self->gimme;
+    PERL_UNLOCK;
+    res = call_perl(method, self->rv, gimme, arg, kw);
     Py_XDECREF(method);
     ASSERT_LOCK_PYTHON;
     return res;
@@ -913,12 +926,14 @@ pysvrv_repr(PySVRV *self)
             : PyUnicode_FromFormat("perl %U=%s(%p) ref at %p", klass, type, (void *)value, (void *)self);
         Py_DECREF(klass);
     }
-    PERL_UNLOCK;
-    if (!description)
+    if (!description) {
+        PERL_UNLOCK;
         return NULL;
+    }
     PyObject *result = self->methodname
         ? PyUnicode_FromFormat("<method %U of %U>", self->methodname, description)
         : PyUnicode_FromFormat("<%U>", description);
+    PERL_UNLOCK;
     Py_DECREF(description);
     return result;
 }
@@ -1017,9 +1032,9 @@ pysvrv_iter(PyObject *object)
     CHECK_OWNED_PY;
     SET_CUR_PERL;
     SV *value = SvRV(self->rv);
-    if (SvTYPE(value) == SVt_PVAV)
+    if (self->kind == SVt_PVAV)
         return PySeqIter_New(object);
-    if (SvTYPE(value) == SVt_PVHV) {
+    if (self->kind == SVt_PVHV) {
         PyObject *keys = do_hash_kv((HV *)value, true, false);
         if (!keys)
             return NULL;
@@ -1042,7 +1057,7 @@ pysvrv_item(PySVRV *self, Py_ssize_t index)
     CHECK_OWNED_PY;
 
     sv = SvRV(self->rv);
-    if (SvTYPE(sv) == SVt_PVAV) {
+    if (self->kind == SVt_PVAV) {
 	item = array_item((AV*)sv, index);
     }
     else {
@@ -1076,7 +1091,7 @@ pysvrv_subscript(PySVRV *self, PyObject *key)
     SET_CUR_PERL;
 
     SV *value = SvRV(self->rv);
-    if (SvTYPE(value) == SVt_PVAV) {
+    if (self->kind == SVt_PVAV) {
         Py_ssize_t index;
         if (PySlice_Check(key))
             return pysvrv_slice(self, key);
@@ -1085,7 +1100,7 @@ pysvrv_subscript(PySVRV *self, PyObject *key)
             return NULL;
         return array_item((AV *)value, index);
     }
-    if (SvTYPE(value) == SVt_PVHV)
+    if (self->kind == SVt_PVHV)
         return hash_get((HV *)value, key, NULL);
 
     type_error("Can't index", value);
@@ -1104,7 +1119,7 @@ pysvrv_ass_sub(PySVRV *self, PyObject *key, PyObject *val)
     SET_CUR_PERL;
 
     sv = SvRV(self->rv);
-    if (SvTYPE(sv) == SVt_PVAV) {
+    if (self->kind == SVt_PVAV) {
         AV *av = (AV *)sv;
         Py_ssize_t index;
         if (PySlice_Check(key))
@@ -1114,26 +1129,30 @@ pysvrv_ass_sub(PySVRV *self, PyObject *key, PyObject *val)
             return -1;
         ENTER_PERL;
         SSize_t size = try_array_len(av);
-        ENTER_PYTHON;
-        if (size < 0)
+        if (size < 0) {
+            ENTER_PYTHON;
             return -1;
+        }
         if (index < 0)
             index += size;
         if (index < 0 || index >= size) {
+            ENTER_PYTHON;
             PyErr_SetString(PyExc_IndexError, "perl array assignment index out of range");
             return -1;
         }
-        if (!val)
-            return mutate_array(self, index, 1, NULL, false);
-        PERL_LOCK;
-        SV *value = pyo2sv(val);
-        PYTHON_UNLOCK;
-        status = try_array_store(av, index, value);
-        SvREFCNT_dec(value);
+        if (val) {
+            PYTHON_LOCK;
+            SV *value = pyo2sv(val);
+            PYTHON_UNLOCK;
+            status = try_array_store(av, index, value);
+            SvREFCNT_dec(value);
+        } else {
+            status = try_array_splice(av, index, 1, NULL);
+        }
         ENTER_PYTHON;
         return status;
     }
-    if (SvTYPE(sv) == SVt_PVHV) {
+    if (self->kind == SVt_PVHV) {
         HV *hv = (HV *)sv;
         if (!hash_key_check(key))
             return -1;
