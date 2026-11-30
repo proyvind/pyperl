@@ -56,7 +56,10 @@ elif "-lperl" in link_flags:
 macros = []
 if sys.platform == "win32" and sysconfig.get_config_var("Py_GIL_DISABLED"):
     macros.append(("Py_GIL_DISABLED", "1"))
-sources = ["perlmodule.c", "lang_lock.c", "lang_map.c", "svrv_object.c", "pyo.c", "try_perlapi.c"]
+sources = [
+    "perlmodule.c", "lang_lock.c", "lang_map.c", "svrv_object.c",
+    "svrv_array.c", "svrv_hash.c", "pyo.c", "try_perlapi.c",
+]
 if MULTI_PERL:
     macros.append(("MULTI_PERL", None))
     sources.append("thrd_ctx.c")
@@ -71,7 +74,7 @@ native = Extension(
     extra_compile_args=compile_flags, extra_link_args=link_flags,
     depends=[join(NATIVE, name) for name in (
         "pycompat.h", "bridge_state.h", "lang_lock.h", "lang_map.h", "perlmodule.h",
-        "pyo.h", "svrv_object.h", "thrd_ctx.h", "try_perlapi.h", "PerlPyErr.h",
+        "pyo.h", "svrv_object.h", "svrv_collections.h", "thrd_ctx.h", "try_perlapi.h", "PerlPyErr.h",
         "Object.xs", "typemap",
     )],
 )

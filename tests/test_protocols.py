@@ -29,6 +29,30 @@ class BridgeProtocols(unittest.TestCase):
         with self.assertRaises(TypeError):
             iter(perl.get_ref("$"))
 
+    def test_noncollection_references_are_true_and_unsized(self):
+        for source, kind in ((r"\0", "SCALAR"), ("sub { 0 }", "CODE")):
+            with self.subTest(kind=kind):
+                reference = perl.eval(source)
+                self.assertTrue(reference)
+                with self.assertRaisesRegex(TypeError, f"^Can't count perl {kind}$"):
+                    len(reference)
+
+    def test_truth_and_length_each_call_tied_fetchsize_once(self):
+        array, calls = perl.eval_tuple(r"""
+            package PyPerlReferenceSize;
+            sub TIEARRAY { bless [0], shift }
+            sub FETCHSIZE { return $_[0][0]++ }
+            package main;
+            tie my @array, 'PyPerlReferenceSize';
+            (\@array, \(tied @array)->[0]);
+        """)
+        self.assertFalse(array)
+        self.assertEqual(calls.__value__, 1)
+        self.assertEqual(len(array), 1)
+        self.assertEqual(calls.__value__, 2)
+        self.assertTrue(array)
+        self.assertEqual(calls.__value__, 3)
+
     def test_apply_with_tied_arguments_and_keywords(self):
         invoke = perl.eval(r"""
             package PyPerlApplyArray;
