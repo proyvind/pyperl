@@ -1,0 +1,76 @@
+name: Publish to PyPI
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: PyPerl version to publish from master
+        required: true
+        type: string
+
+permissions: {}
+
+concurrency:
+  group: publish-pyperl
+  cancel-in-progress: false
+
+jobs:
+  build:
+    if: github.ref == 'refs/heads/master'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - name: Build the source distribution
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libperl-dev libdbi-perl libdbd-sqlite3-perl
+          python -m pip install build twine
+          python -m build --sdist
+          python -m twine check --strict dist/*.tar.gz
+      - name: Install and test the archive
+        env:
+          EXPECTED_VERSION: ${{ inputs.version }}
+          PYPERL_BOOT_FROM_PERL: '1'
+        run: |
+          python -m pip install --no-deps dist/*.tar.gz
+          python - <<'PY'
+          from importlib.metadata import version
+          import os
+          from pathlib import Path
+          import perl
+
+          actual = version("pyperl")
+          if actual != os.environ["EXPECTED_VERSION"]:
+              raise SystemExit(f"Requested {os.environ['EXPECTED_VERSION']}, built {actual}")
+          assert list(Path("dist").iterdir()) == [Path(f"dist/pyperl-{actual}.tar.gz")]
+          assert perl.eval("sub { Python::funcall($_[0]) }")(lambda: 42) == 42
+          PY
+          python -X dev tests/run.py
+          PYTHONPATH="$PWD" prove --exec 'python -X faulthandler' t/*.py
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: pyperl-sdist
+          path: dist/*.tar.gz
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: pypi
+      url: https://pypi.org/project/pyperl/
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: pyperl-sdist
+          path: dist
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
