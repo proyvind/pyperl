@@ -1,4 +1,4 @@
-# PyPerl
+# PyPerl (pyperl3)
 
 This is a Python extension module that makes it possible to embed Perl
 interpreter(s) in any Python program.  It can be used to invoke
@@ -25,7 +25,12 @@ When Strawberry Perl starts Python, put the directory containing the
 matching python3XY.dll on PATH as well. For Cygwin, use Cygwin's own
 Python, Perl and GCC together.
 
-Install from the project directory with:
+Install the distribution from PyPI and check the bridge:
+
+    python -m pip install pyperl3
+    python -c 'import perl; print(perl.eval("6 * 7"))'
+
+To install from a source checkout:
 
     python -m pip install .
 

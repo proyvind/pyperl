@@ -1,5 +1,8 @@
 2026-11-30   PyPerl 2.0
 
+   Use pyperl3 as the Python distribution name. Python programs continue to
+   import perl, and Perl programs continue to use Python.
+
    Support CPython 3.10 through 3.15.2. Python source distributions
    and wheels bundle the Perl modules for the selected libperl.
 

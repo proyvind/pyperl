@@ -51,8 +51,8 @@ jobs:
 
           assert perl.MULTI_PERL == int(os.environ["PYPERL_MULTI_PERL"])
           assert perl.BOOT_FROM_PERL == int(os.environ["PYPERL_BOOT_FROM_PERL"])
-          assert perl.eval('require Python; $Python::VERSION') == version("pyperl")
-          assert perl.eval('$Python::Object::VERSION') == version("pyperl")
+          assert perl.eval('require Python; $Python::VERSION') == version("pyperl3")
+          assert perl.eval('$Python::Object::VERSION') == version("pyperl3")
           assert perl.eval("6 * 7") == 42
           assert perl.eval("sub { Python::funcall($_[0]) }")(lambda: 42) == 42
           PYTHON
@@ -91,26 +91,11 @@ jobs:
           (Split-Path $perl) >> $env:GITHUB_PATH
           $compiler >> $env:GITHUB_PATH
       - run: python -m pip install setuptools wheel
-      - id: build
-        run: python setup.py build_ext --inplace
+      - run: python setup.py build_ext --inplace
       - shell: pwsh
         run: |
           $env:PYTHONPATH = (Join-Path $PWD "src")
           python -X faulthandler tests/run.py
-      - name: Collect a native stack on Windows test failure
-        if: failure() && steps.build.outcome == 'success'
-        shell: pwsh
-        run: |
-          $env:PYTHONPATH = (Join-Path $PWD "src")
-          $python = (Get-Command python).Source
-          $gdb = (Get-Command gdb -ErrorAction SilentlyContinue).Source
-          if (!$gdb) {
-            $gdb = 'C:\msys64\mingw64\bin\gdb.exe'
-            if (!(Test-Path $gdb)) {
-              & C:\msys64\usr\bin\bash.exe -lc 'pacman -S --needed --noconfirm mingw-w64-x86_64-gdb'
-            }
-          }
-          & $gdb -nx -batch -ex run -ex 'thread apply all bt 12' --args $python tests/run.py
       - shell: pwsh
         run: |
           $env:PYTHONPATH = "$(Join-Path $PWD src);$($PWD.Path)"
@@ -139,12 +124,13 @@ jobs:
             perl-DBD-SQLite
             python312-devel
             python312-pip
+            python312-virtualenv
             python312-setuptools
       - shell: 'C:\cygwin\bin\bash.exe --noprofile --norc -o igncr -eo pipefail {0}'
         run: |
           export PATH="/usr/bin:$PATH"
           cd "$(cygpath -u "$GITHUB_WORKSPACE")"
-          python3.12 -m venv /tmp/pyperl-venv
+          python3.12 -m virtualenv /tmp/pyperl-venv
           source /tmp/pyperl-venv/bin/activate
           python -m pip install .
           python -X faulthandler tests/run.py

@@ -60,6 +60,22 @@ initialize_perl_runtime(void)
     return 0;
 }
 
+static void
+restore_perl_context(PerlInterpreter *previous)
+{
+#if defined(WIN32) && defined(USE_ITHREADS)
+    /* Win32 Perl records the thread ID inside the interpreter in
+       Perl_set_context, so detach by clearing its TLS slot directly. */
+    if (!previous) {
+        DWORD error = GetLastError();
+        TlsSetValue(PL_thr_key, NULL);
+        SetLastError(error);
+        return;
+    }
+#endif
+    PERL_SET_CONTEXT(previous);
+}
+
 static PerlInterpreter *
 create_perl(void)
 {
@@ -78,7 +94,7 @@ create_perl(void)
     if (perl_parse(p, xs_init, 5, arguments, NULL) || perl_run(p)) {
         perl_destruct(p);
         perl_free(p);
-        PERL_SET_CONTEXT(previous);
+        restore_perl_context(previous);
         PyErr_SetString(PyExc_ImportError, "Could not initialize embedded Perl");
         return NULL;
     }
@@ -102,7 +118,7 @@ free_perl(PerlInterpreter *p)
     PERL_SET_CONTEXT(p);
     perl_destruct(p);
     perl_free(p);
-    PERL_SET_CONTEXT(previous);
+    restore_perl_context(previous);
 }
 
 #else
