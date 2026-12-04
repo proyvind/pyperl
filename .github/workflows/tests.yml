@@ -49,8 +49,8 @@ jobs:
 
           assert perl.MULTI_PERL == int(os.environ["PYPERL_MULTI_PERL"])
           assert perl.BOOT_FROM_PERL == int(os.environ["PYPERL_BOOT_FROM_PERL"])
-          assert perl.eval('require Python; $Python::VERSION') == version("pyperl")
-          assert perl.eval('$Python::Object::VERSION') == version("pyperl")
+          assert perl.eval('require Python; $Python::VERSION') == version("pyperl3")
+          assert perl.eval('$Python::Object::VERSION') == version("pyperl3")
           assert perl.eval("6 * 7") == 42
           assert perl.eval("sub { Python::funcall($_[0]) }")(lambda: 42) == 42
           PYTHON

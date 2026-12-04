@@ -3,7 +3,7 @@ requires = ["setuptools>=77.0.3"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "pyperl"
+name = "pyperl3"
 version = "2.0"
 description = "Embed Perl in CPython and call Python from Perl"
 readme = "README.md"

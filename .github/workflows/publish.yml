@@ -46,17 +46,17 @@ jobs:
           from pathlib import Path
           import perl
 
-          actual = version("pyperl")
+          actual = version("pyperl3")
           if actual != os.environ["EXPECTED_VERSION"]:
               raise SystemExit(f"Requested {os.environ['EXPECTED_VERSION']}, built {actual}")
-          assert list(Path("dist").iterdir()) == [Path(f"dist/pyperl-{actual}.tar.gz")]
+          assert list(Path("dist").iterdir()) == [Path(f"dist/pyperl3-{actual}.tar.gz")]
           assert perl.eval("sub { Python::funcall($_[0]) }")(lambda: 42) == 42
           PY
           python -X dev tests/run.py
           PYTHONPATH="$PWD" prove --exec 'python -X faulthandler' t/*.py
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: pyperl-sdist
+          name: pyperl3-sdist
           path: dist/*.tar.gz
           if-no-files-found: error
 
@@ -65,12 +65,12 @@ jobs:
     runs-on: ubuntu-latest
     environment:
       name: pypi
-      url: https://pypi.org/project/pyperl/
+      url: https://pypi.org/project/pyperl3/
     permissions:
       id-token: write
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: pyperl-sdist
+          name: pyperl3-sdist
           path: dist
       - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
