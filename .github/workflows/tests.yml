@@ -20,13 +20,15 @@ jobs:
         with:
           python-version: ${{ matrix.python }}
       - run: sudo apt-get update && sudo apt-get install -y libperl-dev libdbi-perl libdbd-sqlite3-perl
-      - run: python -m pip install build twine setuptools wheel
+      - run: |
+          python -m pip install build setuptools wheel
+          pipx install --python /usr/bin/python3 twine
       - name: Test extensions and installed wheels in both host configurations
         env:
           PYPERL_TEST_FREETHREADED: ${{ endsWith(matrix.python, 't') && '1' || '0' }}
         run: |
           python -m build --sdist
-          python -m twine check --strict dist/*.tar.gz
+          twine check --strict dist/*.tar.gz
           for PYPERL_BOOT_FROM_PERL in 0 1; do
             export PYPERL_BOOT_FROM_PERL
             python setup.py build_ext --inplace
@@ -38,7 +40,7 @@ jobs:
             PYTHONPATH="$PWD/src:$PWD" PYTHONUNBUFFERED=1 prove --exec "python -X faulthandler" t/*.py
             wheel_dir=$(mktemp -d)
             python -m pip wheel --no-build-isolation --no-deps --wheel-dir "$wheel_dir" dist/*.tar.gz
-            python -m twine check --strict "$wheel_dir"/*.whl
+            twine check --strict "$wheel_dir"/*.whl
             python -m pip install --no-deps --force-reinstall "$wheel_dir"/*.whl
             ( unset PYTHONPATH
               cd "$wheel_dir"
@@ -89,11 +91,26 @@ jobs:
           (Split-Path $perl) >> $env:GITHUB_PATH
           $compiler >> $env:GITHUB_PATH
       - run: python -m pip install setuptools wheel
-      - run: python setup.py build_ext --inplace
+      - id: build
+        run: python setup.py build_ext --inplace
       - shell: pwsh
         run: |
           $env:PYTHONPATH = (Join-Path $PWD "src")
           python -X faulthandler tests/run.py
+      - name: Collect a native stack on Windows test failure
+        if: failure() && steps.build.outcome == 'success'
+        shell: pwsh
+        run: |
+          $env:PYTHONPATH = (Join-Path $PWD "src")
+          $python = (Get-Command python).Source
+          $gdb = (Get-Command gdb -ErrorAction SilentlyContinue).Source
+          if (!$gdb) {
+            $gdb = 'C:\msys64\mingw64\bin\gdb.exe'
+            if (!(Test-Path $gdb)) {
+              & C:\msys64\usr\bin\bash.exe -lc 'pacman -S --needed --noconfirm mingw-w64-x86_64-gdb'
+            }
+          }
+          & $gdb -nx -batch -ex run -ex 'thread apply all bt 12' --args $python tests/run.py
       - shell: pwsh
         run: |
           $env:PYTHONPATH = "$(Join-Path $PWD src);$($PWD.Path)"
@@ -123,7 +140,7 @@ jobs:
             python312-devel
             python312-pip
             python312-setuptools
-      - shell: 'C:\cygwin\bin\bash.exe --noprofile --norc -eo pipefail {0}'
+      - shell: 'C:\cygwin\bin\bash.exe --noprofile --norc -o igncr -eo pipefail {0}'
         run: |
           export PATH="/usr/bin:$PATH"
           cd "$(cygpath -u "$GITHUB_WORKSPACE")"
